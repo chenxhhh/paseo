@@ -142,6 +142,7 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import { FileAgentTimelineStore } from "./agent/file-agent-timeline-store.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
@@ -161,6 +162,7 @@ import {
 } from "./workspace-registry.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { ScheduleService } from "./schedule/service.js";
+import { TaskService } from "./tasks/service.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
@@ -269,6 +271,33 @@ function resolveAgentMcpClientHost(host: string): string {
     return "::1";
   }
   return host;
+}
+
+const MAX_SUPPORTED_MCP_PROTOCOL_VERSION = "2025-11-25";
+
+function downgradeUnsupportedMcpProtocolVersion(req: express.Request): void {
+  const mcpProtocolVersion = req.headers["mcp-protocol-version"];
+  if (
+    typeof mcpProtocolVersion !== "string" ||
+    mcpProtocolVersion <= MAX_SUPPORTED_MCP_PROTOCOL_VERSION
+  ) {
+    return;
+  }
+  req.headers["mcp-protocol-version"] = MAX_SUPPORTED_MCP_PROTOCOL_VERSION;
+  if (!Array.isArray(req.rawHeaders)) {
+    return;
+  }
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    const key = req.rawHeaders[i]?.toLowerCase();
+    const val = req.rawHeaders[i + 1];
+    if (
+      key === "mcp-protocol-version" &&
+      typeof val === "string" &&
+      val > MAX_SUPPORTED_MCP_PROTOCOL_VERSION
+    ) {
+      req.rawHeaders[i + 1] = MAX_SUPPORTED_MCP_PROTOCOL_VERSION;
+    }
+  }
 }
 
 function createAgentMcpBaseUrl(listenTarget: ListenTarget | null): string | null {
@@ -1017,6 +1046,9 @@ export async function createPaseoDaemon(
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
+    durableTimelineStore: new FileAgentTimelineStore(path.join(config.paseoHome, "timeline-rows"), {
+      logger,
+    }),
     appendSystemPrompt: config.appendSystemPrompt,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
@@ -1465,6 +1497,13 @@ export async function createPaseoDaemon(
     }
   });
   logger.info({ elapsed: elapsed() }, "Schedule service initialized");
+  const taskService = new TaskService({
+    paseoHome: config.paseoHome,
+    logger,
+    agentManager,
+    agentStorage,
+  });
+  logger.info({ elapsed: elapsed() }, "Task service initialized");
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   // Startup loads persisted agent history once before restoring the registry.
   const persistedRecords = await agentStorage.listAll();
@@ -1538,6 +1577,7 @@ export async function createPaseoDaemon(
     terminalManager,
     getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
     scheduleService,
+    taskService,
     providerSnapshotManager,
     daemonConfigStore,
     github,
@@ -1703,6 +1743,8 @@ export async function createPaseoDaemon(
           void transport.close();
           void server.close();
         });
+
+        downgradeUnsupportedMcpProtocolVersion(req);
 
         await transport.handleRequest(
           req as unknown as IncomingMessage,
@@ -1888,6 +1930,7 @@ export async function createPaseoDaemon(
               pluginRuntime,
               orchestrationSkills,
               workspaceLabelService,
+              taskService,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();

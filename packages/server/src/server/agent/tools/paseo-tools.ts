@@ -51,6 +51,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import { encodeTerminalKeyInput } from "@getpaseo/protocol/terminal-key-input";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import type { CreatePaseoWorktreeWorkflowFn } from "../../worktree-session.js";
+import type { TaskService } from "../../tasks/service.js";
 import { computeNextRunAt, validateScheduleCadence } from "../../schedule/cron.js";
 import {
   ScheduleNotFoundError,
@@ -97,13 +98,17 @@ import type {
   ProjectRegistry,
   WorkspaceRegistry,
 } from "../../workspace-registry.js";
-import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
+import {
+  resolveInheritedProjectIdForWorktreeCreate as lookupInheritedProjectIdForWorktreeCreate,
+  resolveWorktreeSourceCwd,
+} from "../../workspace-source.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import {
   type ArchiveCommandDependencies,
   type CreatePaseoWorktreeCommandInput,
   createPaseoWorktreeCommand,
 } from "../../worktree/commands.js";
+import { registerTaskTools } from "../../tasks/task-tools.js";
 import { registerBrowserTools } from "../../browser-tools/tools.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import {
@@ -127,6 +132,7 @@ export interface PaseoToolHostDependencies {
   terminalManager?: TerminalManager | null;
   getDaemonTcpPort?: () => number | null;
   scheduleService?: ScheduleService | null;
+  taskService?: TaskService | null;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -631,6 +637,7 @@ function createToolCatalog(
     terminalManager,
     workspaceScripts,
     scheduleService,
+    taskService,
     providerSnapshotManager,
     daemonConfigStore,
     callerAgentId,
@@ -938,6 +945,20 @@ function createToolCatalog(
       return callerAgent.workspaceId;
     }
     throw new PaseoToolInputError("workspaceId is required outside an agent-scoped session");
+  }
+
+  async function resolveInheritedProjectIdForWorktreeCreate(
+    resolvedSourceCwd: string,
+  ): Promise<string | undefined> {
+    if (!callerAgentId) {
+      return undefined;
+    }
+    const callerAgent = agentManager.getAgent(callerAgentId);
+    return lookupInheritedProjectIdForWorktreeCreate({
+      callerWorkspaceId: callerAgent?.workspaceId,
+      resolvedSourceCwd,
+      workspaceRegistry: options.workspaceRegistry,
+    });
   }
 
   const buildCallerAgentScheduleConfigExtras = (
@@ -1409,7 +1430,12 @@ function createToolCatalog(
           .describe(
             "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one.",
           ),
-        projectId: z.string().optional().describe("Existing project id to own the workspace."),
+        projectId: z
+          .string()
+          .optional()
+          .describe(
+            "Existing project id to own the workspace. Defaults to your current workspace's project when creating from your own checkout.",
+          ),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
@@ -1509,6 +1535,8 @@ function createToolCatalog(
           prNumber,
           forge,
         });
+        const inheritedProjectId = await resolveInheritedProjectIdForWorktreeCreate(cwd);
+        const effectiveProjectId = projectId ?? inheritedProjectId;
         const result = await createPaseoWorktreeCommand(
           {
             paseoHome: options.paseoHome,
@@ -1517,7 +1545,7 @@ function createToolCatalog(
           },
           {
             cwd,
-            ...(projectId ? { projectId } : {}),
+            ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
             ...(worktreeSlug ? { worktreeSlug } : {}),
             ...worktreeTarget,
             ...(title ? { title } : {}),
@@ -2791,6 +2819,14 @@ function createToolCatalog(
       };
     },
   );
+
+  registerTaskTools({
+    registerTool,
+    taskService,
+    callerAgentId,
+    resolveCallerAgent,
+    ensureValidJson,
+  });
 
   registerTool(
     "list_schedules",
