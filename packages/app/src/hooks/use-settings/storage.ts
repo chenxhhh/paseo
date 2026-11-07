@@ -19,6 +19,7 @@ import {
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
 import { isNative } from "@/constants/platform";
+import { normalizeQuickCommands, type QuickCommand } from "@/quick-commands/model";
 import {
   DEFAULT_CONTENT_MAX_WIDTH,
   FONT_SIZE,
@@ -111,6 +112,8 @@ export interface AppSettings {
   /** Desktop-only preferences for implicit opens into the ordinary side pane. */
   openInSidePane: OpenInSidePanePreferences;
   pullRequestOpenLocation: PullRequestOpenLocation;
+  /** User-defined prompt presets for the composer; each entry is global or project-bound. */
+  quickCommands: QuickCommand[];
 }
 
 export type AppSettingsUpdate =
@@ -167,6 +170,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   filePanelAssociations: {},
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
   pullRequestOpenLocation: "explorer",
+  quickCommands: [],
 };
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -194,6 +198,7 @@ const SidebarRowItemsSchema = z
     changeRequest: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.changeRequest),
     services: z.boolean().optional().catch(undefined),
     labels: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.labels),
+    status: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.status),
     // COMPAT(sidebarRowItemsChecks): migrated in v0.3.0, remove after 2027-08-05.
     checks: z.boolean().optional().catch(undefined),
     // COMPAT(sidebarRowItemsScripts): migrated in v0.3.0, remove after 2027-08-05.
@@ -295,6 +300,8 @@ const StoredAppSettingsSchema = z
     pullRequestOpenLocation: z.enum(["main", "side", "explorer"]).optional(),
     // COMPAT(explorerSidebarRouting): replaced by source-specific side-pane preferences in v0.6.
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
+    // Entries are re-validated entry-by-entry by normalizeQuickCommands on read.
+    quickCommands: z.array(z.unknown()).optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
     manageBuiltInDaemon: z.boolean().optional().catch(undefined),
     releaseChannel: z.enum(["stable", "beta"]).optional().catch(undefined),
@@ -462,9 +469,14 @@ export function normalizeAppSettings(value: unknown): AppSettings {
     compactToolCalls: _compactToolCalls,
     toolCallDetailLevel: _toolCallDetailLevel,
     uiFontSize: _uiFontSize,
+    // Entries arrive untyped from storage; revalidate them instead of trusting the blob.
+    quickCommands: rawQuickCommands,
     ...settings
   } = StoredAppSettingsSchema.parse(value);
-  return settings;
+  return {
+    ...settings,
+    quickCommands: normalizeQuickCommands(rawQuickCommands ?? []),
+  };
 }
 
 function pickAppSettingsFromLegacy(legacy: StoredAppSettings): AppSettings {

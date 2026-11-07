@@ -63,6 +63,7 @@ import {
 import {
   shouldShowSidebarHostLabels,
   useSidebarProjectStatusBucket,
+  groupProjectWorkspaces,
   type SidebarProjectEntry,
   type SidebarWorkspaceEntry,
   type SidebarWorkspacePlacement,
@@ -87,7 +88,11 @@ import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visua
 import { useToast } from "@/contexts/toast-context";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { toWorktreeArchiveRisk } from "@/git/worktree-archive-warning";
-import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
+import {
+  hasVisibleOrderChanged,
+  mergeSubgroupOrder,
+  mergeWithRemainder,
+} from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
@@ -109,7 +114,10 @@ import {
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceTrailingActionOverlay,
   SidebarWorkspaceTrailingActionSlot,
+  sidebarWorkspaceRowStyles,
 } from "@/components/sidebar/sidebar-workspace-row-content";
+import { WorktreeGroupSection } from "@/components/sidebar/sidebar-worktree-group-section";
+import { WorkspaceAgentRows } from "@/components/sidebar/workspace-agent-rows";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import {
   SidebarFilterEmptyState,
@@ -225,7 +233,9 @@ interface SidebarWorkspaceListProps {
   hasActiveProjectFilter: boolean;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   collapsedProjectKeys: ReadonlySet<string>;
+  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   onToggleProjectCollapsed: (projectViewKey: string) => void;
+  onToggleWorktreeGroupCollapsed: (workspaceGroupKey: string) => void;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   groupMode: SidebarGroupMode;
   isRefreshing?: boolean;
@@ -293,6 +303,7 @@ interface WorkspaceRowInnerProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   reserveIdleStatusIndicatorSpace?: boolean;
+  inSubgroup?: boolean;
 }
 
 export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }) {
@@ -368,14 +379,17 @@ function getProjectWorkspaceRowStyle({
   isPressed,
   selected,
   isHovered,
+  inSubgroup,
 }: {
   isDragging: boolean;
   isPressed: boolean;
   selected: boolean;
   isHovered: boolean;
+  inSubgroup?: boolean;
 }) {
   return [
     styles.workspaceRow,
+    inSubgroup && sidebarWorkspaceRowStyles.rowIndentedNested,
     isHovered && styles.workspaceRowHovered,
     selected && styles.sidebarRowSelected,
     isDragging && styles.workspaceRowDragging,
@@ -685,6 +699,7 @@ function WorkspaceRowRightGroup({
                 workspaceKey={workspace.workspaceKey}
                 serverId={workspace.serverId}
                 workspaceId={workspace.workspaceId}
+                workspaceUserStatus={workspace.userStatus}
                 workspaceLabels={workspace.labels}
                 onCopyPath={onCopyPath}
                 onCopyBranchName={onCopyBranchName}
@@ -1081,6 +1096,7 @@ function WorkspaceRowInner({
   isPinned,
   onTogglePin,
   reserveIdleStatusIndicatorSpace = true,
+  inSubgroup = false,
 }: WorkspaceRowInnerProps) {
   const isCompact = useIsCompactFormFactor();
   const [isPressed, setIsPressed] = useState(false);
@@ -1127,6 +1143,7 @@ function WorkspaceRowInner({
           isPressed,
           selected,
           isHovered,
+          inSubgroup,
         });
         const backdrop = getSidebarRowBackdrop({ isDragging, isPressed, selected, isHovered });
         return (
@@ -1205,6 +1222,7 @@ function WorkspaceRowInner({
                   onTogglePin={onTogglePin}
                 />
               </SidebarWorkspaceRowContent>
+              <WorkspaceAgentRows agents={workspace.activeAgents} />
             </SidebarWorkspaceContextMenu>
           </View>
         );
@@ -1230,6 +1248,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
+  inSubgroup = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   hostBadge?: HostBadgeModel | null;
@@ -1247,6 +1266,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
+  inSubgroup?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -1359,6 +1379,7 @@ function WorkspaceRowWithMenu({
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+        inSubgroup={inSubgroup}
       />
       <WorkspaceRenameModal
         visible={isRenameOpen}
@@ -1389,6 +1410,7 @@ interface WorkspaceRowItemProps {
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
+  inSubgroup?: boolean;
 }
 
 function WorkspaceRowItem({
@@ -1409,6 +1431,7 @@ function WorkspaceRowItem({
   drag,
   isDragging = false,
   dragHandleProps,
+  inSubgroup = false,
 }: WorkspaceRowItemProps) {
   const handlePress = useCallback(() => {
     if (!workspace.serverId) {
@@ -1440,6 +1463,7 @@ function WorkspaceRowItem({
       drag={drag}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
+      inSubgroup={inSubgroup}
     />
   );
 }
@@ -1477,6 +1501,7 @@ function areWorkspaceRowItemPropsEqual(
     previous.drag === next.drag &&
     previous.isDragging === next.isDragging &&
     previous.dragHandleProps === next.dragHandleProps &&
+    previous.inSubgroup === next.inSubgroup &&
     previousSelected === nextSelected
   );
 }
@@ -1500,6 +1525,7 @@ function WorkspaceRow({
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
   selected,
+  inSubgroup = false,
 }: {
   workspaceEntry: SidebarWorkspaceEntry | null;
   hostBadge?: HostBadgeModel | null;
@@ -1517,6 +1543,7 @@ function WorkspaceRow({
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
   selected: boolean;
+  inSubgroup?: boolean;
 }) {
   if (!workspaceEntry) {
     return null;
@@ -1540,6 +1567,7 @@ function WorkspaceRow({
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
       isCreating={isCreating}
+      inSubgroup={inSubgroup}
     />
   );
 }
@@ -1557,6 +1585,7 @@ function ProjectBlock({
   onWorkspacePress,
   parentGestureRef,
   onWorkspaceReorder,
+  onWorktreeGroupReorder,
   useNestable,
   dragGestureHostActive,
   manualSort,
@@ -1570,6 +1599,8 @@ function ProjectBlock({
   supportsMultiplicityByServerId,
   supportsPinningByServerId,
   onToggleWorkspacePin,
+  collapsedWorkspaceGroupKeys,
+  onToggleWorktreeGroupCollapsed,
 }: {
   project: SidebarProjectEntry;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -1583,6 +1614,7 @@ function ProjectBlock({
   onWorkspacePress?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   onWorkspaceReorder: (projectViewKey: string, workspaces: SidebarWorkspacePlacement[]) => void;
+  onWorktreeGroupReorder: (projectViewKey: string, workspaces: SidebarWorkspacePlacement[]) => void;
   useNestable: boolean;
   dragGestureHostActive?: boolean;
   manualSort: boolean;
@@ -1596,7 +1628,18 @@ function ProjectBlock({
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
+  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  onToggleWorktreeGroupCollapsed: (workspaceGroupKey: string) => void;
 }) {
+  const grouping = useMemo(
+    () =>
+      groupProjectWorkspaces({
+        projectViewKey: project.viewKey,
+        workspaces: project.workspaces,
+        workspaceEntriesByKey,
+      }),
+    [project.viewKey, project.workspaces, workspaceEntriesByKey],
+  );
   const visibilityPolicy = useMemo(
     () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
     [workspaceEntriesByKey],
@@ -1608,7 +1651,7 @@ function ProjectBlock({
     canToggle: canToggleWorkspaces,
     toggleExpanded: toggleWorkspacesExpanded,
   } = useLimitedSidebarGroup({
-    items: project.workspaces,
+    items: grouping.ungrouped,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     policy: visibilityPolicy,
   });
@@ -1646,6 +1689,7 @@ function ProjectBlock({
         drag?: () => void;
         isDragging?: boolean;
         dragHandleProps?: DraggableListDragHandleProps;
+        inSubgroup?: boolean;
       },
     ) => {
       return (
@@ -1666,6 +1710,7 @@ function ProjectBlock({
           drag={input?.drag}
           isDragging={input?.isDragging}
           dragHandleProps={input?.dragHandleProps}
+          inSubgroup={input?.inSubgroup}
         />
       );
     },
@@ -1700,11 +1745,35 @@ function ProjectBlock({
     [renderWorkspaceRow],
   );
 
+  const renderWorktreeWorkspace = useCallback(
+    ({
+      item,
+      drag: workspaceDrag,
+      isActive,
+      dragHandleProps: workspaceDragHandleProps,
+    }: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => {
+      return renderWorkspaceRow(item, {
+        drag: workspaceDrag,
+        isDragging: isActive,
+        dragHandleProps: workspaceDragHandleProps,
+        inSubgroup: true,
+      });
+    },
+    [renderWorkspaceRow],
+  );
+
   const handleWorkspaceDragEnd = useCallback(
     (workspaces: SidebarWorkspacePlacement[]) => {
       onWorkspaceReorder(project.viewKey, workspaces);
     },
     [onWorkspaceReorder, project.viewKey],
+  );
+
+  const handleWorktreeGroupDragEnd = useCallback(
+    (workspaces: SidebarWorkspacePlacement[]) => {
+      onWorktreeGroupReorder(project.viewKey, workspaces);
+    },
+    [onWorktreeGroupReorder, project.viewKey],
   );
 
   const toast = useToast();
@@ -1773,40 +1842,60 @@ function ProjectBlock({
       const leadingWorkspaceRow = leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null;
       projectChildren = (
         <>
-          {manualSort ? (
+          {grouping.ungrouped.length > 0 ? (
             <>
-              {leadingWorkspaceRow}
-              <DraggableList
-                testID={`sidebar-workspace-list-${project.viewKey}`}
-                data={visibleWorkspaces}
-                keyExtractor={workspaceKeyExtractor}
-                renderItem={renderWorkspace}
-                onDragEnd={handleWorkspaceDragEnd}
-                extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-                scrollEnabled={false}
-                useDragHandle
-                nestable={useNestable}
-                simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostActive}
-                containerStyle={styles.workspaceListContainer}
-              />
+              {manualSort ? (
+                <>
+                  {leadingWorkspaceRow}
+                  <DraggableList
+                    testID={`sidebar-workspace-list-${project.viewKey}`}
+                    data={visibleWorkspaces}
+                    keyExtractor={workspaceKeyExtractor}
+                    renderItem={renderWorkspace}
+                    onDragEnd={handleWorkspaceDragEnd}
+                    extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+                    scrollEnabled={false}
+                    useDragHandle
+                    nestable={useNestable}
+                    simultaneousGestureRef={parentGestureRef}
+                    gestureHostPresented={dragGestureHostActive}
+                    containerStyle={styles.workspaceListContainer}
+                  />
+                </>
+              ) : (
+                <View
+                  testID={`sidebar-workspace-list-${project.viewKey}`}
+                  style={styles.workspaceListContainer}
+                >
+                  {leadingWorkspaceRow}
+                  {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
+                </View>
+              )}
+              {canToggleWorkspaces ? (
+                <SidebarGroupToggleRow
+                  expanded={workspacesExpanded}
+                  onPress={toggleWorkspacesExpanded}
+                  testID={`sidebar-project-show-more-${project.viewKey}`}
+                />
+              ) : null}
             </>
-          ) : (
-            <View
-              testID={`sidebar-workspace-list-${project.viewKey}`}
-              style={styles.workspaceListContainer}
-            >
-              {leadingWorkspaceRow}
-              {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
-            </View>
-          )}
-          {canToggleWorkspaces ? (
-            <SidebarGroupToggleRow
-              expanded={workspacesExpanded}
-              onPress={toggleWorkspacesExpanded}
-              testID={`sidebar-project-show-more-${project.viewKey}`}
-            />
           ) : null}
+          {[...grouping.branchGroups, ...grouping.worktreeGroups].map((group) => (
+            <WorktreeGroupSection
+              key={group.key}
+              group={group}
+              collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+              onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
+              renderItem={renderWorktreeWorkspace}
+              onDragEnd={handleWorktreeGroupDragEnd}
+              extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+              selection={selectionEnabled ? activeWorkspaceSelection : null}
+              policy={visibilityPolicy}
+              parentGestureRef={parentGestureRef}
+              useNestable={useNestable}
+              dragGestureHostPresented={dragGestureHostActive}
+            />
+          ))}
         </>
       );
     } else if (rowModel.trailingAction.kind === "new_workspace") {
@@ -1876,6 +1965,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.onWorkspacePress === next.onWorkspacePress &&
     previous.parentGestureRef === next.parentGestureRef &&
     previous.onWorkspaceReorder === next.onWorkspaceReorder &&
+    previous.onWorktreeGroupReorder === next.onWorktreeGroupReorder &&
     previous.useNestable === next.useNestable &&
     previous.dragGestureHostActive === next.dragGestureHostActive &&
     previous.manualSort === next.manualSort &&
@@ -1885,6 +1975,8 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.dragHandleProps === next.dragHandleProps &&
     previous.creatingWorkspaceIds === next.creatingWorkspaceIds &&
     previous.activeWorkspaceSelection?.serverId === next.activeWorkspaceSelection?.serverId &&
+    previous.collapsedWorkspaceGroupKeys === next.collapsedWorkspaceGroupKeys &&
+    previous.onToggleWorktreeGroupCollapsed === next.onToggleWorktreeGroupCollapsed &&
     areProjectBlockSelectionsEqual(previous, next)
   );
 }
@@ -1951,7 +2043,9 @@ export function SidebarWorkspaceList({
   hasActiveProjectFilter,
   workspaceEntriesByKey,
   collapsedProjectKeys,
+  collapsedWorkspaceGroupKeys,
   onToggleProjectCollapsed,
+  onToggleWorktreeGroupCollapsed,
   shortcutIndexByWorkspaceKey,
   groupMode,
   isRefreshing: _isRefreshing = false,
@@ -2044,7 +2138,9 @@ export function SidebarWorkspaceList({
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         collapsedProjectKeys={collapsedProjectKeys}
+        collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
         onToggleProjectCollapsed={onToggleProjectCollapsed}
+        onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
         shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
         onWorkspacePress={onWorkspacePress}
         onAddProject={onAddProject}
@@ -2140,7 +2236,9 @@ function ProjectModeList({
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
   collapsedProjectKeys,
+  collapsedWorkspaceGroupKeys,
   onToggleProjectCollapsed,
+  onToggleWorktreeGroupCollapsed,
   shortcutIndexByWorkspaceKey,
   onWorkspacePress,
   onAddProject,
@@ -2318,6 +2416,30 @@ function ProjectModeList({
     [getWorkspaceOrder, setWorkspaceOrder],
   );
 
+  const handleWorktreeGroupReorder = useCallback(
+    (projectViewKey: string, reorderedWorkspaces: SidebarWorkspacePlacement[]) => {
+      const reorderedWorkspaceKeys = reorderedWorkspaces.map((workspace) => workspace.workspaceKey);
+      const currentWorkspaceOrder = getWorkspaceOrder(projectViewKey);
+      if (
+        !hasVisibleOrderChanged({
+          currentOrder: currentWorkspaceOrder,
+          reorderedVisibleKeys: reorderedWorkspaceKeys,
+        })
+      ) {
+        return;
+      }
+
+      setWorkspaceOrder(
+        projectViewKey,
+        mergeSubgroupOrder({
+          currentOrder: currentWorkspaceOrder,
+          reorderedSubgroupKeys: reorderedWorkspaceKeys,
+        }),
+      );
+    },
+    [getWorkspaceOrder, setWorkspaceOrder],
+  );
+
   const handleWorktreeCreated = useCallback((workspaceId: string) => {
     setCreatingWorkspaceIds((current) => {
       const next = new Set(current);
@@ -2369,6 +2491,7 @@ function ProjectModeList({
           manualSort={manualSort}
           parentGestureRef={parentGestureRef}
           onWorkspaceReorder={handleWorkspaceReorder}
+          onWorktreeGroupReorder={handleWorktreeGroupReorder}
           useNestable={platformIsNative}
           dragGestureHostActive={dragGestureHostActive}
           onWorktreeCreated={handleWorktreeCreated}
@@ -2381,23 +2504,28 @@ function ProjectModeList({
           supportsMultiplicityByServerId={supportsMultiplicityByServerId}
           supportsPinningByServerId={supportsPinningByServerId}
           onToggleWorkspacePin={onToggleWorkspacePin}
+          collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
+          onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
         />
       );
     },
     [
       collapsedProjectKeys,
+      collapsedWorkspaceGroupKeys,
       activeWorkspaceSelection,
       handleWorktreeCreated,
       manualSort,
       parentGestureRef,
       dragGestureHostActive,
       handleWorkspaceReorder,
+      handleWorktreeGroupReorder,
       hostBadgeByServerId,
       supportsMultiplicityByServerId,
       supportsPinningByServerId,
       onToggleWorkspacePin,
       onWorkspacePress,
       onToggleProjectCollapsed,
+      onToggleWorktreeGroupCollapsed,
       projectIconByProjectViewKey,
       selectionEnabled,
       shortcutIndexByWorkspaceKey,
