@@ -83,13 +83,29 @@ import {
   type PendingForegroundRun,
 } from "./agent-run-state.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
-import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import { startAgentRun } from "./agent-prompt.js";
+import {
+  formatSystemNotificationPrompt,
+  isSystemInjectedEnvelope,
+  parseAgentMessage,
+  projectAgentMessages,
+} from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
   PASEO_MCP_SERVER_NAME,
   stripInternalPaseoMcpServer,
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
+import {
+  AUTO_CONTINUE_PROMPT,
+  MAX_AUTO_CONTINUE_ATTEMPTS,
+  SYSTEM_ERROR_PREFIX,
+  autoContinueDelayMs,
+  classifyTurnEnding,
+  formatRecoveryExhaustedNotice,
+  formatRecoveryScheduledNotice,
+  type TurnRecoveryDecision,
+} from "./turn-recovery.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
@@ -608,7 +624,19 @@ interface AgentMetadataPatch {
   labels?: AgentLabelPatch;
 }
 
-const SYSTEM_ERROR_PREFIX = "[System Error]";
+interface TurnRecoveryState {
+  /** Consecutive abnormal turn endings that scheduled an auto-continue. */
+  consecutive: number;
+  /** Pending continuation timer, if one is scheduled. */
+  timer: NodeJS.Timeout | null;
+  /**
+   * True between firing an auto-continue and the continuation turn's first
+   * turn_started event. Distinguishes our own continuation (echoed user
+   * message / turn_started) from a genuine user takeover that should cancel
+   * and reset the recovery loop.
+   */
+  awaitingStart: boolean;
+}
 
 function normalizePersistenceForConfig(
   handle: AgentPersistenceHandle | null,
@@ -842,6 +870,7 @@ export class AgentManager {
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
   private readonly durableTimelineStore?: AgentTimelineStore;
+  private readonly durableTimelineAgents = new Map<string, boolean>();
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
@@ -852,6 +881,7 @@ export class AgentManager {
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
+  private readonly turnRecovery = new Map<string, TurnRecoveryState>();
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private sessionOpenGeneration = 0;
@@ -1374,7 +1404,7 @@ export class AgentManager {
 
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
     this.requireAgent(id);
-    if (this.durableTimelineStore) {
+    if (this.durableTimelineStore && this.durableTimelineAgents.get(id)) {
       return projectTimelineRows({
         rows: await this.durableTimelineStore.getCommittedRows(id),
         mode: "projected",
@@ -2051,6 +2081,7 @@ export class AgentManager {
 
   private async closeAgentRuntime(agentId: string, canClose?: () => boolean): Promise<boolean> {
     const agent = this.requireAgent(agentId);
+    this.cancelScheduledTurnRecovery(agentId);
     this.logger.trace(
       {
         agentId,
@@ -2120,6 +2151,7 @@ export class AgentManager {
     requestedArchivedAt?: string,
   ): Promise<{ archivedAt: string }> {
     const agent = this.requireAgent(agentId);
+    this.cancelScheduledTurnRecovery(agentId);
     if (agent.internal) {
       // Nothing about an internal agent is on disk, and archiving must not put
       // it there. Its final snapshot is kept in memory for a while (see
@@ -3996,6 +4028,7 @@ export class AgentManager {
       const now = new Date();
       const { durableTimelineHasRows } = await this.initializeAgentTimelineForRegister({
         agentId: resolvedAgentId,
+        provider: config.provider,
         now,
         options,
       });
@@ -4112,6 +4145,7 @@ export class AgentManager {
 
   private async initializeAgentTimelineForRegister(params: {
     agentId: string;
+    provider: AgentProvider;
     now: Date;
     options:
       | {
@@ -4124,16 +4158,19 @@ export class AgentManager {
         }
       | undefined;
   }): Promise<{ durableTimelineHasRows: boolean }> {
-    const { agentId, now, options } = params;
+    const { agentId, provider, now, options } = params;
+    const durable = this.usesDurableTimeline(provider);
+    this.durableTimelineAgents.set(agentId, durable);
     const timelineAlreadyPrimed = this.timelineStore.has(agentId);
     const explicitTimelineSeed = buildExplicitTimelineSeedForRegister(now, options);
     const shouldSeedFromDurable =
-      !explicitTimelineSeed && !this.timelineStore.has(agentId) && this.durableTimelineStore;
+      durable && !explicitTimelineSeed && !this.timelineStore.has(agentId);
     const durableTimelineSeed = shouldSeedFromDurable
       ? await this.loadCommittedTimelineSeed(agentId, now)
       : null;
     const durableTimelineHasRows =
       timelineAlreadyPrimed ||
+      (durableTimelineSeed?.rows?.length ?? 0) > 0 ||
       (durableTimelineSeed != null && (durableTimelineSeed.nextSeq ?? 1) > 1);
     const timelineSeed = explicitTimelineSeed ?? durableTimelineSeed;
     if (timelineSeed || !this.timelineStore.has(agentId)) {
@@ -4143,6 +4180,27 @@ export class AgentManager {
       this.enqueueDurableTimelineBulkInsert(agentId, options.timelineRows);
     }
     return { durableTimelineHasRows };
+  }
+
+  /**
+   * Only providers whose clients opt in (their history cannot be replayed from
+   * provider state on resume) route their timeline through the durable store
+   * when one is shared with the daemon. If no client specifies an explicit
+   * durableTimeline flag (such as unit tests injecting a RecordingTimelineStore),
+   * fall back to using the injected store so test spies continue to work.
+   */
+  private usesDurableTimeline(provider: AgentProvider): boolean {
+    if (!this.durableTimelineStore) {
+      return false;
+    }
+    const client = this.clients.get(provider);
+    if (client?.durableTimeline !== undefined) {
+      return client.durableTimeline;
+    }
+    const hasExplicitOptInClient = Array.from(this.clients.values()).some(
+      (candidate) => candidate.durableTimeline === true,
+    );
+    return !hasExplicitOptInClient;
   }
 
   private buildManagedAgentForRegister(params: {
@@ -4215,11 +4273,13 @@ export class AgentManager {
     agentId: string,
     now: Date,
   ): Promise<SeedAgentTimelineOptions> {
-    if (!this.durableTimelineStore) {
+    if (!this.durableTimelineStore || !this.durableTimelineAgents.get(agentId)) {
       return { timestamp: now.toISOString() };
     }
+    const rows = await this.durableTimelineStore.getCommittedRows(agentId);
     return {
-      nextSeq: (await this.durableTimelineStore.getLatestCommittedSeq(agentId)) + 1,
+      rows,
+      nextSeq: (rows.at(-1)?.seq ?? 0) + 1,
       timestamp: now.toISOString(),
     };
   }
@@ -4261,6 +4321,7 @@ export class AgentManager {
 
   private discardRetainedAgentState(agentId: string): void {
     this.timelineStore.delete(agentId);
+    this.durableTimelineAgents.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     for (const event of this.providerSubagents.deleteParent(agentId)) {
@@ -4721,6 +4782,12 @@ export class AgentManager {
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
     this.traceHandleStreamEventStart(agent, event, eventTurnId, isForegroundEvent);
+    if (!options?.fromHistory) {
+      // A new turn or real user message supersedes any pending auto-continue.
+      // Our own continuation turn (and the echoed system-envelope message it
+      // produces) must NOT cancel the loop — see TurnRecoveryState.awaitingStart.
+      this.cancelRecoveryOnNewTurn(agent.id, event);
+    }
     if (
       eventTurnId &&
       isTurnTerminalEvent(event) &&
@@ -4768,6 +4835,7 @@ export class AgentManager {
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
           this.finalizeForegroundTurn(agent, eventTurnId);
+          this.maybeScheduleTurnRecovery(agent, event);
         }
       }
 
@@ -5347,6 +5415,164 @@ export class AgentManager {
     return parts.join("\n\n");
   }
 
+  private cancelRecoveryOnNewTurn(agentId: string, event: AgentStreamEvent): void {
+    if (event.type === "turn_started") {
+      const state = this.turnRecovery.get(agentId);
+      if (state?.awaitingStart) {
+        state.awaitingStart = false;
+      } else {
+        this.cancelScheduledTurnRecovery(agentId);
+      }
+      return;
+    }
+    if (event.type === "timeline" && event.item.type === "user_message") {
+      if (!isSystemInjectedEnvelope(event.item.text)) {
+        const state = this.turnRecovery.get(agentId);
+        if (!state?.awaitingStart) {
+          this.cancelScheduledTurnRecovery(agentId);
+        }
+      }
+    }
+  }
+
+  /**
+   * After a foreground turn settles, decide whether it ended abnormally
+   * (rate limit / 5xx / network / silent stream death) and, if so, schedule an
+   * automatic continuation prompt with linear backoff. This lets unattended
+   * agents survive transient provider failures instead of stopping silently
+   * until the user manually nudges them.
+   */
+  private maybeScheduleTurnRecovery(agent: ActiveManagedAgent, terminal: AgentStreamEvent): void {
+    if (agent.pendingReplacement || agent.internal || agent.background) {
+      return;
+    }
+    if (terminal.type === "turn_canceled") {
+      this.cancelScheduledTurnRecovery(agent.id);
+      return;
+    }
+    if (!agent.persistence?.sessionId) {
+      return;
+    }
+
+    const timeline = this.timelineStore.getItems(agent.id);
+    const lastItem = timeline.length > 0 ? timeline[timeline.length - 1] : null;
+    const hadToolActivity = timeline.some(
+      (item) => item.type === "tool_call" && !item.agentMessage,
+    );
+    const decision =
+      terminal.type === "turn_failed"
+        ? classifyTurnEnding({
+            outcome: "failed",
+            error: terminal.error,
+            lastTimelineItem: lastItem,
+            hadToolActivity,
+          })
+        : classifyTurnEnding({
+            outcome: "completed",
+            lastTimelineItem: lastItem,
+            hadToolActivity,
+          });
+
+    if (!decision.retryable) {
+      // A healthy turn (or one with a final assistant message) resets the loop.
+      const existing = this.turnRecovery.get(agent.id);
+      if (existing) {
+        existing.consecutive = 0;
+        existing.awaitingStart = false;
+      }
+      return;
+    }
+
+    const state = this.turnRecovery.get(agent.id) ?? {
+      consecutive: 0,
+      timer: null,
+      awaitingStart: false,
+    };
+    if (state.timer) {
+      return;
+    }
+    state.consecutive += 1;
+    if (state.consecutive > MAX_AUTO_CONTINUE_ATTEMPTS) {
+      this.exhaustTurnRecovery(agent, decision);
+      return;
+    }
+    const delayMs = autoContinueDelayMs(state.consecutive - 1);
+    this.turnRecovery.set(agent.id, state);
+    this.recordAndDispatchTimelineItem(
+      agent.id,
+      {
+        type: "assistant_message",
+        text: formatRecoveryScheduledNotice(decision, delayMs, state.consecutive),
+      },
+      agent.provider,
+    );
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      state.awaitingStart = true;
+      void this.fireTurnRecovery(agent.id).catch((error) => {
+        this.logger.warn(
+          { err: error, agentId: agent.id },
+          "agent.manager.turn_recovery.fire_failed",
+        );
+      });
+    }, delayMs);
+  }
+
+  private async fireTurnRecovery(agentId: string): Promise<void> {
+    const state = this.turnRecovery.get(agentId);
+    if (!state) {
+      return;
+    }
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      this.turnRecovery.delete(agentId);
+      return;
+    }
+    // Safety re-check before injecting the continuation prompt:
+    if (
+      agent.pendingReplacement ||
+      agent.activeForegroundTurnId ||
+      agent.activeTurnId ||
+      this.runs.hasRun(agentId) ||
+      !agent.persistence?.sessionId
+    ) {
+      // Someone took over (new user message / autonomous turn / close / another
+      // run). Drop the loop.
+      this.cancelScheduledTurnRecovery(agentId);
+      return;
+    }
+    await startAgentRun(
+      this,
+      agentId,
+      formatSystemNotificationPrompt(AUTO_CONTINUE_PROMPT),
+      this.logger,
+      // Steer covers the race between the guard above and dispatch: a turn
+      // started in between absorbs the continuation instead of racing it.
+      { replaceRunning: false, activeTurnBehavior: "steer" },
+    );
+  }
+
+  private cancelScheduledTurnRecovery(agentId: string): void {
+    const state = this.turnRecovery.get(agentId);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+    }
+    this.turnRecovery.delete(agentId);
+  }
+
+  private exhaustTurnRecovery(agent: ActiveManagedAgent, decision: TurnRecoveryDecision): void {
+    this.raiseErrorAttention(agent);
+    this.emitState(agent);
+    this.recordAndDispatchTimelineItem(
+      agent.id,
+      {
+        type: "assistant_message",
+        text: formatRecoveryExhaustedNotice(decision),
+      },
+      agent.provider,
+    );
+  }
+
   private recordTimeline(
     agentId: string,
     item: AgentTimelineItem,
@@ -5453,7 +5679,7 @@ export class AgentManager {
   }
 
   private enqueueDurableTimelineAppend(agentId: string, row: AgentTimelineRow): void {
-    if (!this.durableTimelineStore) {
+    if (!this.durableTimelineStore || !this.durableTimelineAgents.get(agentId)) {
       return;
     }
     const task = this.durableTimelineStore.bulkInsert(agentId, [row]).catch((err) => {
@@ -5469,7 +5695,11 @@ export class AgentManager {
     agentId: string,
     rows: readonly AgentTimelineRow[],
   ): void {
-    if (!this.durableTimelineStore || rows.length === 0) {
+    if (
+      !this.durableTimelineStore ||
+      !this.durableTimelineAgents.get(agentId) ||
+      rows.length === 0
+    ) {
       return;
     }
     const task = this.durableTimelineStore.bulkInsert(agentId, rows).catch((err) => {
@@ -5482,7 +5712,7 @@ export class AgentManager {
   }
 
   private enqueueDurableTimelineUpdate(agentId: string, row: AgentTimelineRow): void {
-    if (!this.durableTimelineStore) return;
+    if (!this.durableTimelineStore || !this.durableTimelineAgents.get(agentId)) return;
     const task = this.durableTimelineStore.updateCommittedRow(agentId, row).catch((err) => {
       this.logger.error(
         { err, agentId, seq: row.seq, itemType: row.item.type },
