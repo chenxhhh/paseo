@@ -64,7 +64,6 @@ import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   getHostProjectId,
-  getWorktreeSupportForHostProject,
   hostProjectFromRoute,
   hostProjectFromWorkspace,
   resolveHostProjectCandidate,
@@ -107,6 +106,16 @@ import {
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
 import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
+import {
+  existingWorktreePathForCreate,
+  multiplicityWorkspaceSource,
+  persistIsolationPreference,
+  resetSelectionIfTargetChanged,
+  resolveEffectiveIsolation,
+  resolveNewWorkspaceWorktreeSupport,
+  type IsolationMode,
+} from "./new-workspace/existing-worktree-field";
+import { useExistingWorktreePicker } from "./new-workspace/use-existing-worktree-picker";
 import { useNewWorkspaceForm } from "./new-workspace/form";
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { useImportSession } from "@/hooks/use-import-session";
@@ -117,6 +126,11 @@ import {
 } from "./workspace/terminals/state";
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
+import {
+  buildWorkspaceDraftAgentConfig,
+  resolveWorkspaceCreationIdempotencyKey,
+  retryWorkspaceInitialAgentCreation,
+} from "./workspace/workspace-draft-agent-config";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -182,9 +196,9 @@ function noopClearDraft() {}
 const PROJECT_PICK_ACTIONS: readonly KeyboardActionId[] = ["workspace.project.pick"];
 
 interface WorkspaceIsolationState {
-  isolation: "local" | "worktree";
-  setIsolation: (value: "local" | "worktree") => void;
-  effectiveIsolation: "local" | "worktree";
+  isolation: IsolationMode;
+  setIsolation: (value: IsolationMode) => void;
+  effectiveIsolation: IsolationMode;
   canCreateWorktree: boolean;
   showRefPicker: boolean;
 }
@@ -199,16 +213,23 @@ function useWorkspaceIsolation(input: {
   // The last isolation choice is remembered alongside the other New Workspace
   // form preferences (provider, model, mode). A manual in-screen pick overrides
   // the remembered default until the screen remounts.
+  // Existing-worktree is screen-local only: FormPreferences.isolation is a
+  // two-value enum shared with the schedule form, so persisting a third value
+  // would wipe stored preferences on parse.
   const { preferences, updatePreferences } = useFormPreferences();
-  const [manualIsolation, setManualIsolation] = useState<"local" | "worktree" | null>(null);
+  const [manualIsolation, setManualIsolation] = useState<IsolationMode | null>(null);
   const isolation = manualIsolation ?? preferences.isolation ?? "local";
   const canCreateWorktree = supportsMultiplicity && worktreeSupport !== "unsupported";
-  const isWorktree = isolation === "worktree" && canCreateWorktree;
+  const effectiveIsolation = resolveEffectiveIsolation({ isolation, canCreateWorktree });
+  const isWorktree = effectiveIsolation === "worktree";
 
   const setIsolation = useCallback(
-    (value: "local" | "worktree") => {
+    (value: IsolationMode) => {
       setManualIsolation(value);
-      void updatePreferences({ isolation: value });
+      const persisted = persistIsolationPreference(value);
+      if (persisted) {
+        void updatePreferences({ isolation: persisted });
+      }
     },
     [updatePreferences],
   );
@@ -216,7 +237,7 @@ function useWorkspaceIsolation(input: {
   return {
     isolation,
     setIsolation,
-    effectiveIsolation: isWorktree ? "worktree" : "local",
+    effectiveIsolation,
     canCreateWorktree,
     showRefPicker: !supportsMultiplicity || isWorktree,
   };
@@ -283,9 +304,10 @@ async function createMultiplicityWorkspace(input: {
   idempotencyKey: string;
   worktreeSlug: string;
   client: NonNullable<ReturnType<typeof useHostRuntimeClient>>;
-  isolation: "local" | "worktree";
+  isolation: IsolationMode;
   project: HostProjectListItem;
   sourceDirectory: string;
+  existingWorktreePath: string | null;
   checkoutRequest: PickerCheckoutRequest | undefined;
   withInitialAgent: boolean;
   agent?: CreateWorkspaceRequestOptions["agent"];
@@ -298,31 +320,50 @@ async function createMultiplicityWorkspace(input: {
   ) => void;
   serverId: string;
   createFailedMessage: string;
+  chooseWorktreeMessage: string;
 }): Promise<WorkspaceCreationResult> {
   const projectId = getHostProjectId(input.project, input.serverId);
   if (!projectId) throw new Error("Project is not available on the selected host");
-  const isWorktree = input.isolation === "worktree";
   const firstAgentContext = buildFirstAgentContext({
     prompt: input.prompt,
     attachments: input.attachments,
   });
-  const payload = await input.client.createWorkspace({
-    idempotencyKey: input.idempotencyKey,
-    agent: input.agent,
-    onEvent: input.onEvent,
-    source: isWorktree
-      ? {
-          kind: "worktree",
-          cwd: input.sourceDirectory,
-          projectId,
-          worktreeSlug: input.worktreeSlug,
-          ...input.checkoutRequest,
-        }
-      : {
-          kind: "directory",
-          path: input.sourceDirectory,
-          projectId,
+  const source = multiplicityWorkspaceSource({
+    isolation: input.isolation,
+    sourceDirectory: input.sourceDirectory,
+    existingWorktreePath: input.existingWorktreePath,
+    projectId,
+    checkoutRequest: input.checkoutRequest,
+    chooseWorktreeMessage: input.chooseWorktreeMessage,
+    worktreeSlug: input.worktreeSlug,
+  });
+  const sourceDirectoryForAgent = source.kind === "directory" ? source.path : input.sourceDirectory;
+  const agent = input.agent?.config?.cwd
+    ? {
+        ...input.agent,
+        config: {
+          ...input.agent.config,
+          cwd: remapDraftCwdToWorkspace({
+            cwd: input.agent.config.cwd,
+            sourceDirectory: input.sourceDirectory,
+            workspaceDirectory: sourceDirectoryForAgent,
+          }),
         },
+      }
+    : input.agent;
+  const idempotencyKey = resolveWorkspaceCreationIdempotencyKey({
+    draftId: input.idempotencyKey,
+    request: {
+      source,
+      ...(firstAgentContext ? { firstAgentContext } : {}),
+      ...(agent ? { agent } : {}),
+    },
+  });
+  const payload = await input.client.createWorkspace({
+    idempotencyKey,
+    agent,
+    onEvent: input.onEvent,
+    source,
     ...(firstAgentContext ? { firstAgentContext } : {}),
   });
   if (payload.error || !payload.workspace) {
@@ -445,16 +486,24 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   });
   const images = await encodeImages(wirePayload.images);
   let navigated = false;
+  let createdWorkspaceId: string | null = null;
   let outcome: SubmitOutcome = "background";
+  const initialAgentCwd = input.forkDraftSetup
+    ? remapDraftCwdToWorkspace({
+        cwd: input.forkDraftSetup.setup.cwd,
+        sourceDirectory: input.forkDraftSetup.sourceDirectory,
+        workspaceDirectory: cwd,
+      })
+    : cwd;
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
-    config: {
+    config: buildWorkspaceDraftAgentConfig({
       provider,
-      cwd,
+      cwd: initialAgentCwd,
       modeId: composerState.effectiveModeId || undefined,
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       featureValues: composerState.featureValues,
-    },
+    }),
     initialPrompt: text,
     clientMessageId: `${input.draftId}:initial-message`,
     images: images?.length ? images : undefined,
@@ -468,7 +517,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       withInitialAgent: true,
       agent: requestedAgent,
       onEvent: (snapshot) => {
-        if (!snapshot.workspace || navigated) return;
+        if (!snapshot.workspace) return;
+        createdWorkspaceId = snapshot.workspace.id;
+        if (navigated) return;
         navigated = true;
         if (!input.isStillOnCreateScreen()) return;
         const workspace = normalizeWorkspaceDescriptor(snapshot.workspace);
@@ -508,13 +559,13 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   const agentCreation = {
     result: Promise.resolve().then(() => execute()),
     retry: (request: CreateAgentRequestOptions) =>
-      execute({
-        ...initialAgent,
-        config: { ...request.config!, cwd },
-        initialPrompt: request.initialPrompt ?? "",
-        clientMessageId: initialAgent.clientMessageId,
-        images: request.images,
-        attachments: request.attachments,
+      retryWorkspaceInitialAgentCreation({
+        draftId: input.draftId ?? "",
+        createdWorkspaceId,
+        initialAgent,
+        retryRequest: request,
+        retryWorkspaceCreation: (agent) => execute(agent),
+        createAgentInWorkspace: (nextRequest) => input.resolveClient().createAgent(nextRequest),
       }),
   };
   await agentCreation.result;
@@ -1033,15 +1084,27 @@ export function NewWorkspaceScreen({
     cwd: selectedSourceDirectory ?? "",
   });
 
-  const worktreeSupport = selectedProject
-    ? getWorktreeSupportForHostProject({ project: selectedProject, serverId: selectedServerId })
-    : "unsupported";
+  const worktreeSupport = resolveNewWorkspaceWorktreeSupport({
+    project: selectedProject,
+    serverId: selectedServerId,
+  });
   const isPending = isNewWorkspacePending({ pendingAction, isDraftHandoffActive });
   const { effectiveIsolation, setIsolation, canCreateWorktree, showRefPicker } =
     useWorkspaceIsolation({
       supportsMultiplicity: supportsWorkspaceMultiplicity,
       worktreeSupport,
     });
+  const existingWorktreePicker = useExistingWorktreePicker({
+    serverId: selectedServerId,
+    sourceDirectory: selectedSourceDirectory,
+    workspaceKeys: selectedProject?.workspaceKeys,
+    clientReady,
+    show: effectiveIsolation === "existing-worktree",
+    isPending,
+    withConnectedClient,
+    t,
+  });
+  const resetExistingWorktreeSelection = existingWorktreePicker.resetSelection;
 
   const branchSuggestionsQuery = useQuery({
     queryKey: [
@@ -1148,16 +1211,36 @@ export function NewWorkspaceScreen({
       selectProjectOption(id);
       setProjectPickerOpen(false);
       clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
+      resetSelectionIfTargetChanged({
+        currentId: selectedProjectOptionId,
+        nextId: id,
+        reset: resetExistingWorktreeSelection,
+      });
     },
-    [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
+    [
+      clearPickerSelectionForTargetChange,
+      resetExistingWorktreeSelection,
+      selectProjectOption,
+      selectedProjectOptionId,
+    ],
   );
 
   const handleSelectWorkspaceHost = useCallback(
     (id: string) => {
       handleSelectHost(id);
       clearPickerSelectionForTargetChange(selectedServerId, id);
+      resetSelectionIfTargetChanged({
+        currentId: selectedServerId,
+        nextId: id,
+        reset: resetExistingWorktreeSelection,
+      });
     },
-    [clearPickerSelectionForTargetChange, handleSelectHost, selectedServerId],
+    [
+      clearPickerSelectionForTargetChange,
+      handleSelectHost,
+      resetExistingWorktreeSelection,
+      selectedServerId,
+    ],
   );
 
   const handleAddProject = useCallback(() => {
@@ -1251,9 +1334,14 @@ export function NewWorkspaceScreen({
         idempotencyKey: creationIdentity.draftId,
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,
-        isolation: createsWorktree ? "worktree" : "local",
+        isolation: createsWorktree ? "worktree" : effectiveIsolation,
         project: selectedProject,
         sourceDirectory: selectedSourceDirectory,
+        existingWorktreePath: existingWorktreePathForCreate({
+          isolation: effectiveIsolation,
+          selectedWorktree: existingWorktreePicker.selectedExistingWorktree,
+          chooseWorktreeMessage: t("newWorkspace.errors.chooseWorktree"),
+        }),
         checkoutRequest,
         withInitialAgent: input.withInitialAgent,
         prompt: input.prompt,
@@ -1263,6 +1351,7 @@ export function NewWorkspaceScreen({
         mergeWorkspaces,
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
+        chooseWorktreeMessage: t("newWorkspace.errors.chooseWorktree"),
       });
       setCreationResult(normalizedWorkspace);
       return normalizedWorkspace;
@@ -1271,6 +1360,7 @@ export function NewWorkspaceScreen({
       creationIdentity,
       creationResult,
       effectiveIsolation,
+      existingWorktreePicker.selectedExistingWorktree,
       mergeWorkspaces,
       queryClient,
       selectedItem,
@@ -1492,6 +1582,7 @@ export function NewWorkspaceScreen({
       canCreateWorktree,
       onSelect: setIsolation,
     },
+    worktree: existingWorktreePicker.control,
     base: {
       anchorRef: pickerAnchorRef,
       open: openPicker,
