@@ -774,6 +774,14 @@ export interface ResolveAgentDefaultModeInput {
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
+  /**
+   * Opt in for providers that cannot replay their own history on resume
+   * (conversation state lives outside their local session records, e.g. the
+   * Knot CLI). The manager persists committed timeline rows durably and
+   * replants them after daemon restarts; providers that hydrate from their
+   * own history stay on provider-history replay.
+   */
+  readonly durableTimeline?: boolean;
   createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
