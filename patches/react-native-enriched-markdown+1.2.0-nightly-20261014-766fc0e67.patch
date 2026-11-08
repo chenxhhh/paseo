@@ -778,7 +778,41 @@ diff --git a/node_modules/react-native-enriched-markdown/cpp/parser/MD4CParser.c
 index c99a52d..c93aaf7 100644
 --- a/node_modules/react-native-enriched-markdown/cpp/parser/MD4CParser.cpp
 +++ b/node_modules/react-native-enriched-markdown/cpp/parser/MD4CParser.cpp
-@@ -307,6 +307,10 @@ public:
+@@ -52,8 +52,32 @@ public:
+   void flushText() {
+     if (!currentText.empty() && !nodeStack.empty()) {
++      auto &parent = nodeStack.back();
++      bool isLiteral = parent->type == NodeType::Code ||
++                       parent->type == NodeType::CodeBlock ||
++                       parent->type == NodeType::LatexMathInline ||
++                       parent->type == NodeType::LatexMathDisplay;
++      if (!isLiteral && currentText.find('\v') != std::string::npos) {
++        size_t start = 0;
++        while (true) {
++          size_t pos = currentText.find('\v', start);
++          size_t len = (pos == std::string::npos) ? (currentText.size() - start) : (pos - start);
++          if (len > 0) {
++            auto textNode = std::make_shared<MarkdownASTNode>(NodeType::Text);
++            textNode->content = currentText.substr(start, len);
++            parent->addChild(std::move(textNode));
++          }
++          if (pos == std::string::npos) {
++            break;
++          }
++          parent->addChild(std::make_shared<MarkdownASTNode>(NodeType::LineBreak));
++          start = pos + 1;
++        }
++        currentText.clear();
++        return;
++      }
+       auto textNode = std::make_shared<MarkdownASTNode>(NodeType::Text);
+       textNode->content = std::move(currentText);
+-      nodeStack.back()->addChild(std::move(textNode));
++      parent->addChild(std::move(textNode));
+       currentText.clear();
+     }
+   }
+@@ -307,6 +331,10 @@ public:
            if (!url.empty()) {
              node->setAttribute(ATTR_URL, url);
            }
@@ -1387,16 +1421,43 @@ diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/parseMar
        parserPromise = null;
        throw error;
      });
-@@ -18,7 +23,7 @@
+@@ -18,7 +23,34 @@
  function isASTNode(value) {
    return typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string';
  }
 -export async function parseMarkdown(markdown, {
++const LITERAL_TEXT_CONTAINERS = new Set(['Code', 'CodeBlock', 'LatexMathInline', 'LatexMathDisplay']);
++function expandCellLineBreaks(node) {
++  if (LITERAL_TEXT_CONTAINERS.has(node.type) || !node.children) return;
++  for (let i = 0; i < node.children.length; i++) {
++    const child = node.children[i];
++    if (child.type === 'Text' && child.content?.includes('\v')) {
++      const parts = child.content.split('\v');
++      const replacement = [];
++      for (let j = 0; j < parts.length; j++) {
++        if (j > 0) replacement.push({
++          type: 'LineBreak'
++        });
++        const part = parts[j];
++        if (part.length > 0) {
++          replacement.push({
++            type: 'Text',
++            content: part
++          });
++        }
++      }
++      node.children.splice(i, 1, ...replacement);
++      i += replacement.length - 1;
++    } else {
++      expandCellLineBreaks(child);
++    }
++  }
++}
 +export function parseMarkdownSync(markdown, {
    underline = false,
    latexMath = true,
    superscript = false,
-@@ -28,11 +33,16 @@
+@@ -28,11 +60,19 @@
    preserveBlankLines = false,
    admonitions = true
  } = {}) {
@@ -1407,6 +1468,9 @@ diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/parseMar
    if (!isASTNode(result)) {
      throw new Error('WASM parser returned invalid AST');
    }
++  if (markdown.includes('\v')) {
++    expandCellLineBreaks(result);
++  }
    return result;
  }
 +export async function parseMarkdown(markdown, flags = {}) {
@@ -2460,16 +2524,45 @@ diff --git a/node_modules/react-native-enriched-markdown/src/web/parseMarkdown.t
        .catch((error) => {
          parserPromise = null;
          throw error;
-@@ -53,7 +59,7 @@
+@@ -53,7 +59,36 @@
    );
  }
  
 -export async function parseMarkdown(
++const LITERAL_TEXT_CONTAINERS = new Set([
++  'Code',
++  'CodeBlock',
++  'LatexMathInline',
++  'LatexMathDisplay',
++]);
++
++function expandCellLineBreaks(node: ASTNode): void {
++  if (LITERAL_TEXT_CONTAINERS.has(node.type) || !node.children) return;
++  for (let i = 0; i < node.children.length; i++) {
++    const child = node.children[i]!;
++    if (child.type === 'Text' && child.content?.includes('\v')) {
++      const parts = child.content.split('\v');
++      const replacement: ASTNode[] = [];
++      for (let j = 0; j < parts.length; j++) {
++        if (j > 0) replacement.push({ type: 'LineBreak' });
++        const part = parts[j]!;
++        if (part.length > 0) {
++          replacement.push({ type: 'Text', content: part });
++        }
++      }
++      node.children.splice(i, 1, ...replacement);
++      i += replacement.length - 1;
++    } else {
++      expandCellLineBreaks(child);
++    }
++  }
++}
++
 +export function parseMarkdownSync(
    markdown: string,
    {
      underline = false,
-@@ -65,8 +71,9 @@
+@@ -65,8 +100,9 @@
      preserveBlankLines = false,
      admonitions = true,
    }: Md4cFlags = {}
@@ -2481,8 +2574,12 @@ diff --git a/node_modules/react-native-enriched-markdown/src/web/parseMarkdown.t
  
    const result: unknown = JSON.parse(
      parse(
-@@ -88,3 +95,11 @@
+@@ -88,3 +124,15 @@
  
++  if (markdown.includes('\v')) {
++    expandCellLineBreaks(result);
++  }
++
    return result;
  }
 +
@@ -3544,6 +3641,14 @@ diff --git a/node_modules/react-native-enriched-markdown/src/web/styles.ts b/nod
      color: code.color,
      backgroundColor: code.backgroundColor,
      border: `1px solid ${code.borderColor}`,
+@@ -532,6 +535,7 @@ function tableHeaderCellStyle(
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+     border: `${table.borderWidth}px solid ${table.borderColor}`,
+     textAlign: resolveColumnAlign(align),
++    whiteSpace: 'nowrap',
+   };
+ }
+ 
 diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/styles.js b/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
 --- a/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
 +++ b/node_modules/react-native-enriched-markdown/lib/module/web/styles.js
@@ -3570,6 +3675,15 @@ diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/styles.j
      color: code.color,
      backgroundColor: code.backgroundColor,
      border: `1px solid ${code.borderColor}`,
+@@ -472,6 +475,7 @@ function tableHeaderCellStyle(style, align) {
+     fontWeight: 'bold',
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+     border: `${table.borderWidth}px solid ${table.borderColor}`,
+-    textAlign: resolveColumnAlign(align)
++    textAlign: resolveColumnAlign(align),
++    whiteSpace: 'nowrap'
+   };
+ }
 diff --git a/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h b/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h
 --- a/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h
 +++ b/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h

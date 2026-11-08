@@ -1,5 +1,7 @@
 import { Parser } from "htmlparser2";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmTable } from "micromark-extension-gfm-table";
 import { decodeString } from "micromark-util-decode-string";
 import type { Nodes } from "mdast";
 
@@ -33,17 +35,31 @@ const EMPHASIS: Readonly<Record<string, string>> = { b: "**", strong: "**", i: "
 /** Convert comment HTML to Markdown while preserving the original spelling of code. */
 export function normalizeMarkdownHtml(source: string): string {
   if (!source.includes("<")) return source;
-  const htmlRanges: { start: number; end: number }[] = [];
-  function findHtml(node: Nodes) {
+  const hasPipe = source.includes("|");
+  const htmlRanges: { start: number; end: number; inTable: boolean }[] = [];
+  function findHtml(node: Nodes, inTable = false) {
     if (node.type === "html" && node.position) {
-      htmlRanges.push({ start: node.position.start.offset!, end: node.position.end.offset! });
-    } else if ("children" in node) node.children.forEach(findHtml);
+      htmlRanges.push({
+        start: node.position.start.offset!,
+        end: node.position.end.offset!,
+        inTable,
+      });
+    } else if ("children" in node) {
+      const insideTable = inTable || node.type === "table";
+      node.children.forEach((child) => findHtml(child, insideTable));
+    }
   }
-  findHtml(fromMarkdown(source));
+  findHtml(
+    fromMarkdown(
+      source,
+      hasPipe ? { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] } : undefined,
+    ),
+  );
   const codeRanges: { start: number; end: number }[] = [];
   // Disable HTML parsing so code inside <details> remains visible to the Markdown parser.
   const tree = fromMarkdown(source, {
-    extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }],
+    extensions: [...(hasPipe ? [gfmTable()] : []), { disable: { null: ["htmlFlow", "htmlText"] } }],
+    ...(hasPipe ? { mdastExtensions: [gfmTableFromMarkdown()] } : {}),
   });
   function protectCode(node: Nodes) {
     if (node.type === "code" || node.type === "inlineCode") {
@@ -55,18 +71,13 @@ export function normalizeMarkdownHtml(source: string): string {
   protectCode(tree);
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
-  const convert = (raw: string, offset: number): string => {
+  const convert = (raw: string, offset: number, inTable: boolean): string => {
     if (codeRanges.some(({ start, end }) => offset >= start && offset < end)) return raw;
     if (raw.startsWith("<!--")) return "";
     const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i.exec(raw);
     if (summary) {
-      const title = normalizeMarkdownHtml(summary[1]).trim();
-      // A summary is one bold paragraph, even when its HTML title uses headings
-      // or several block wrappers. Slice AST blocks so inline code stays literal.
-      const inline = fromMarkdown(title)
-        .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
-        .join(" ");
-      return `**${inline}**\n\n`;
+      previousTag = { name: "summary", end: offset + raw.length };
+      return convertSummary(summary[1], source, offset + raw.length, inTable);
     }
     const code = /^<code\b[^>]*>([\s\S]*?)<\/code\s*>$/i.exec(raw);
     if (code)
@@ -77,20 +88,21 @@ export function normalizeMarkdownHtml(source: string): string {
       );
     const closing = raw.startsWith("</");
     const name = /^<\/?([\w-]+)/.exec(raw)?.[1].toLowerCase() ?? "";
-    // Each gap is inspected once, rather than searching the complete prefix
-    // for a preceding tag on every table row or nested block.
-    const startsAfterBoundary = previousTag
-      ? BLOCK_TAGS.has(previousTag.name) && /^\s*$/.test(source.slice(previousTag.end, offset))
-      : /^\s*$/.test(source.slice(0, offset));
+    const startsAfterBoundary = isAfterBlockBoundary(previousTag, source, offset, inTable);
     previousTag = { name, end: offset + raw.length };
     if (EMPHASIS[name]) return EMPHASIS[name];
-    const boundary = layoutBoundary(name, source, raw, offset, closing, startsAfterBoundary);
+    const boundary = layoutBoundary(
+      name,
+      source,
+      raw,
+      offset,
+      closing,
+      startsAfterBoundary,
+      inTable,
+    );
     if (boundary !== null) return boundary;
     if (name === "a") return markdownAnchor(raw, closing, links);
-    if (name === "img" && !closing) {
-      const { src, alt = "" } = attributes(raw);
-      return src ? `![${alt.replace(/[[\]\\]/g, "\\$&")}](<${markdownUrl(src)}>)` : alt;
-    }
+    if (name === "img" && !closing) return convertImage(raw);
     return "";
   };
   let result = "";
@@ -100,11 +112,14 @@ export function normalizeMarkdownHtml(source: string): string {
     result += source.slice(cursor, range.start);
     // Inline HTML code has separate opening/closing AST nodes. Convert the pair
     // together so its contents keep backslashes and get a safe backtick delimiter.
-    const paired = /^<(code|summary)\b[^>]*>[\s\S]*?<\/\1\s*>/i.exec(source.slice(range.start));
+    const pairedPattern = range.inTable
+      ? /^<(code|summary)\b[^>]*>(?:\\.|[^|\r\n])*?<\/\1\s*>/i
+      : /^<(code|summary)\b[^>]*>[\s\S]*?<\/\1\s*>/i;
+    const paired = pairedPattern.exec(source.slice(range.start));
     const end = paired ? Math.max(range.end, range.start + paired[0].length) : range.end;
     result += source
       .slice(range.start, end)
-      .replace(HTML, (raw, offset) => convert(raw, range.start + offset));
+      .replace(HTML, (raw, offset) => convert(raw, range.start + offset, range.inTable));
     cursor = end;
   }
   return result + source.slice(cursor);
@@ -142,6 +157,72 @@ function markdownAnchor(raw: string, closing: boolean, links: (string | undefine
   return href === undefined ? "" : "[";
 }
 
+function tableCellPrefix(source: string, offset: number): string {
+  let index = offset - 1;
+  while (index >= 0) {
+    const ch = source[index];
+    if (ch === "\n" || ch === "\r") break;
+    if (ch === "|") {
+      let backslashes = 0;
+      for (let b = index - 1; b >= 0 && source[b] === "\\"; b--) backslashes++;
+      if (backslashes % 2 === 0) break;
+    }
+    index--;
+  }
+  return source.slice(index + 1, offset);
+}
+
+function tableCellSuffix(source: string, endOffset: number): string {
+  let index = endOffset;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === "\n" || ch === "\r") break;
+    if (ch === "|") {
+      let backslashes = 0;
+      for (let b = index - 1; b >= 0 && source[b] === "\\"; b--) backslashes++;
+      if (backslashes % 2 === 0) break;
+    }
+    index++;
+  }
+  return source.slice(endOffset, index);
+}
+
+const EMPTY_CELL_BOUNDARY =
+  /^(?:\s|<!--[\s\S]*?-->|<(?!img\b|code\b|summary\b)\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^>]*)?>)*$/i;
+
+function isAtTableCellStart(source: string, offset: number): boolean {
+  return EMPTY_CELL_BOUNDARY.test(tableCellPrefix(source, offset));
+}
+
+function isAtTableCellEnd(source: string, endOffset: number): boolean {
+  return EMPTY_CELL_BOUNDARY.test(tableCellSuffix(source, endOffset));
+}
+
+function tableBlockBoundary(
+  source: string,
+  raw: string,
+  offset: number,
+  closing: boolean,
+  startsAfterBoundary: boolean,
+): string {
+  const endOffset = offset + raw.length;
+  if (closing) {
+    if (isAtTableCellEnd(source, endOffset)) return "";
+    const following = tableCellSuffix(source, endOffset);
+    const nextClosingTag = /^\s*<\/([\w-]+)/.exec(following);
+    if (
+      nextClosingTag &&
+      (BLOCK_TAGS.has(nextClosingTag[1].toLowerCase()) ||
+        nextClosingTag[1].toLowerCase() === "details")
+    ) {
+      return "";
+    }
+  } else if (startsAfterBoundary || isAtTableCellStart(source, offset)) {
+    return "";
+  }
+  return "\v";
+}
+
 function blockBoundary(
   source: string,
   raw: string,
@@ -160,7 +241,46 @@ function blockBoundary(
   return "\n\n";
 }
 
-function layoutBoundary(
+const TABLE_BOUNDARY_TAGS = new Set(["br", "summary", "details"]);
+
+function isAfterBlockBoundary(
+  previousTag: { name: string; end: number } | null,
+  source: string,
+  offset: number,
+  inTable: boolean,
+): boolean {
+  // Each gap is inspected once, rather than searching the complete prefix
+  // for a preceding tag on every table row or nested block.
+  if (!previousTag) return /^\s*$/.test(source.slice(0, offset));
+  const isBoundary =
+    BLOCK_TAGS.has(previousTag.name) || (inTable && TABLE_BOUNDARY_TAGS.has(previousTag.name));
+  return isBoundary && /^\s*$/.test(source.slice(previousTag.end, offset));
+}
+
+function convertSummary(
+  content: string,
+  source: string,
+  endOffset: number,
+  inTable: boolean,
+): string {
+  const title = normalizeMarkdownHtml(content).trim();
+  // A summary is one bold paragraph, even when its HTML title uses headings
+  // or several block wrappers. Slice AST blocks so inline code stays literal.
+  const inline = fromMarkdown(title)
+    .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
+    .join(" ");
+  if (!inTable) return `**${inline}**\n\n`;
+  const cleanInline = inline.replace(/\s*\r?\n\s*/g, " ");
+  const trailing = isAtTableCellEnd(source, endOffset) ? "" : "\v";
+  return cleanInline ? `**${cleanInline}**${trailing}` : trailing;
+}
+
+function convertImage(raw: string): string {
+  const { src, alt = "" } = attributes(raw);
+  return src ? `![${alt.replace(/[[\]\\]/g, "\\$&")}](<${markdownUrl(src)}>)` : alt;
+}
+
+function tableLayoutBoundary(
   name: string,
   source: string,
   raw: string,
@@ -168,6 +288,44 @@ function layoutBoundary(
   closing: boolean,
   startsAfterBoundary: boolean,
 ): string | null {
+  const endOffset = offset + raw.length;
+  if (name === "br") {
+    return closing || isAtTableCellStart(source, offset) || isAtTableCellEnd(source, endOffset)
+      ? ""
+      : "\v";
+  }
+  if (name === "summary") {
+    if (!closing) return "**";
+    return isAtTableCellEnd(source, endOffset) ? "**" : "**\v";
+  }
+  if (name === "details") {
+    const atBoundary =
+      startsAfterBoundary ||
+      isAtTableCellStart(source, offset) ||
+      isAtTableCellEnd(source, endOffset);
+    return atBoundary ? "" : "\v";
+  }
+  if (BLOCK_TAGS.has(name)) {
+    return tableBlockBoundary(source, raw, offset, closing, startsAfterBoundary);
+  }
+  if ((name === "td" || name === "th") && closing) {
+    return /^<t[dh]\b/i.test(source.slice(endOffset)) ? " " : "";
+  }
+  return null;
+}
+
+function layoutBoundary(
+  name: string,
+  source: string,
+  raw: string,
+  offset: number,
+  closing: boolean,
+  startsAfterBoundary: boolean,
+  inTable: boolean,
+): string | null {
+  if (inTable) {
+    return tableLayoutBoundary(name, source, raw, offset, closing, startsAfterBoundary);
+  }
   if (name === "br") return closing ? "" : "  \n";
   if (name === "summary") return closing ? "**\n\n" : "**";
   if (name === "details")
