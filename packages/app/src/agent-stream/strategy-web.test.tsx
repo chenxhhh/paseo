@@ -1660,4 +1660,40 @@ describe("createWebStreamStrategy", () => {
     expect(container.querySelector('[data-testid="agent-chat-scroll"]')).toBe(scrollContainer);
     expect(scrollTo).toHaveBeenCalledWith({ top: 2200, behavior: "auto" });
   });
+
+  it("wraps liveAuxiliary in a flex column container so alignSelf:center children stay centered", () => {
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const input: StreamRenderInput = {
+      agentId: "agent",
+      segments: { historyVirtualized: [], historyMounted: [userMessage(0)], liveHead: [] },
+      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+      renderers: {
+        ...createRenderers(() => {}),
+        renderLiveAuxiliary: () => <div data-testid="turn-footer" />,
+      },
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: () => {},
+      onNearHistoryStart: async () => true,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    };
+
+    act(() => root?.render(strategy.render(input)));
+    const footer = container.querySelector<HTMLElement>('[data-testid="turn-footer"]');
+    expect(footer?.parentElement?.style.display).toBe("flex");
+    expect(footer?.parentElement?.style.flexDirection).toBe("column");
+    expect(footer?.parentElement?.style.width).toBe("100%");
+  });
 });

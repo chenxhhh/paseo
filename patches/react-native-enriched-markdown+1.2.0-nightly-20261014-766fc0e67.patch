@@ -3641,11 +3641,26 @@ diff --git a/node_modules/react-native-enriched-markdown/src/web/styles.ts b/nod
      color: code.color,
      backgroundColor: code.backgroundColor,
      border: `1px solid ${code.borderColor}`,
-@@ -532,6 +535,7 @@ function tableHeaderCellStyle(
+@@ -532,16 +535,20 @@ function tableHeaderCellStyle(
      padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
      border: `${table.borderWidth}px solid ${table.borderColor}`,
      textAlign: resolveColumnAlign(align),
-+    whiteSpace: 'nowrap',
++    minWidth: 68,
++    overflowWrap: 'break-word',
+   };
+ }
+ 
+ function tableCellStyle(
+   style: MarkdownStyleInternal,
+   align: 'left' | 'center' | 'right' | 'default' | undefined
+ ): CSSProperties {
+   const table = style.table;
+   return {
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+     border: `${table.borderWidth}px solid ${table.borderColor}`,
+     textAlign: resolveColumnAlign(align),
++    minWidth: 68,
++    overflowWrap: 'break-word',
    };
  }
  
@@ -3675,13 +3690,25 @@ diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/styles.j
      color: code.color,
      backgroundColor: code.backgroundColor,
      border: `1px solid ${code.borderColor}`,
-@@ -472,6 +475,7 @@ function tableHeaderCellStyle(style, align) {
+@@ -472,14 +475,18 @@ function tableHeaderCellStyle(style, align) {
      fontWeight: 'bold',
      padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
      border: `${table.borderWidth}px solid ${table.borderColor}`,
 -    textAlign: resolveColumnAlign(align)
 +    textAlign: resolveColumnAlign(align),
-+    whiteSpace: 'nowrap'
++    minWidth: 68,
++    overflowWrap: 'break-word'
+   };
+ }
+ function tableCellStyle(style, align) {
+   const table = style.table;
+   return {
+     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
+     border: `${table.borderWidth}px solid ${table.borderColor}`,
+-    textAlign: resolveColumnAlign(align)
++    textAlign: resolveColumnAlign(align),
++    minWidth: 68,
++    overflowWrap: 'break-word'
    };
  }
 diff --git a/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h b/node_modules/react-native-enriched-markdown/ios/styles/StyleConfig.h
