@@ -38,7 +38,10 @@ const patchedPackages = [
   // Backport of https://github.com/software-mansion/react-native-reanimated/pull/10435
   // (Reanimated 4.7.1): skip synchronous Android prop updates for unmounted view tags
   // instead of throwing and printing a full stack trace on the UI thread per tag per event.
-  // Remove when the installed Reanimated is >= 4.7.1.
+  // Remove the NativeProxy.kt hunk when the installed Reanimated is >= 4.7.1.
+  // Web layout exiting animations (domUtils): guard reattachElementToAncestor's onanimationend
+  // against bubbled child animationend events and already-detached dummy nodes so rapid view
+  // unmounts do not throw NotFoundError from parent.removeChild(child).
   {
     nodeModulesPath: "node_modules/react-native-reanimated",
     patchPrefix: "react-native-reanimated+",

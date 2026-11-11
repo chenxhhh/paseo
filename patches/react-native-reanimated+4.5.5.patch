@@ -33,3 +33,40 @@ index 48e3771..0fba1af 100644
                  }
              } else {
                  mFabricUIManager.synchronouslyUpdateViewOnUIThread(viewTag, props)
+diff --git a/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/domUtils.js b/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/domUtils.js
+index b035eaf..1afcffc 100644
+--- a/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/domUtils.js
++++ b/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/domUtils.js
+@@ -104,7 +104,12 @@ function reattachElementToAncestor(child, parent) {
+   setElementPosition(child, childSnapshot);
+   const originalOnAnimationEnd = child.onanimationend;
+   child.onanimationend = function (event) {
+-    parent.removeChild(child);
++    if (event?.target && event.target !== child) {
++      return;
++    }
++    if (child.parentNode === parent) {
++      parent.removeChild(child);
++    }
+ 
+     // Given that this function overrides onAnimationEnd, it won't be null
+     originalOnAnimationEnd?.call(this, event);
+diff --git a/node_modules/react-native-reanimated/src/layoutReanimation/web/domUtils.ts b/node_modules/react-native-reanimated/src/layoutReanimation/web/domUtils.ts
+index 5c97018..4df5c8c 100644
+--- a/node_modules/react-native-reanimated/src/layoutReanimation/web/domUtils.ts
++++ b/node_modules/react-native-reanimated/src/layoutReanimation/web/domUtils.ts
+@@ -157,7 +157,13 @@ function reattachElementToAncestor(child: ReanimatedHTMLElement, parent: Node) {
+   const originalOnAnimationEnd = child.onanimationend;
+ 
+   child.onanimationend = function (event: AnimationEvent) {
+-    parent.removeChild(child);
++    if (event?.target && event.target !== child) {
++      return;
++    }
++
++    if (child.parentNode === parent) {
++      parent.removeChild(child);
++    }
+ 
+     // Given that this function overrides onAnimationEnd, it won't be null
+     originalOnAnimationEnd?.call(this, event);
