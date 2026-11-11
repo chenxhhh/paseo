@@ -1,0 +1,1638 @@
+import { randomUUID } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
+import fs from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import type {
+  InitializeResponse,
+  PromptResponse,
+  ToolCallContent,
+  ToolCallLocation,
+  ToolCallStatus,
+  ToolKind,
+} from "@agentclientprotocol/sdk";
+import type { Logger } from "pino";
+
+import type { AgentStreamEvent, AgentTimelineItem, AgentUsage } from "../agent-sdk-types.js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+const DEFAULT_POLL_INTERVAL_MS = 350;
+const CATCHUP_LIVE_CONFIRM_MS = 600;
+const MAX_FULL_TRANSCRIPT_WAIT_TICKS = 2;
+
+const ANTIGRAVITY_BINARY_PATTERN = /^(?:agy|antigravity(?:-cli)?)(?:\.(?:exe|cmd|bat))?$/i;
+const BACKGROUND_TASK_RUNNING_PATTERN =
+  /Tool is running as a background task with task id:\s*(\S+)/;
+const SYSTEM_MESSAGE_TASK_DONE_PATTERN =
+  /Task id "([^"]+)" (?:finished with result:|was killed|stopped|failed)/;
+const SYSTEM_MESSAGE_SENDER_TASK_PATTERN = /\bsender=([^\s]+\/task-\d+)\b/;
+const COMMAND_EXIT_CODE_PATTERN = /Command exited with code (-?\d+)\./;
+const GENERIC_TIMESTAMP_HEADER_PATTERN =
+  /^(?:Created At: [^\r\n]+\r?\n|Completed At: [^\r\n]+\r?\n)+/;
+
+export interface AntigravityACPToolSnapshot {
+  toolCallId: string;
+  title: string;
+  kind?: ToolKind | null;
+  status?: ToolCallStatus | null;
+  content?: ToolCallContent[] | null;
+  locations?: ToolCallLocation[] | null;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+}
+
+export type AntigravityRuntimeCommandInput =
+  | string
+  | readonly string[]
+  | { mode: "default" }
+  | { mode: "append"; args?: readonly string[] }
+  | { mode: "replace"; argv: readonly string[] };
+
+export interface AntigravityTranscriptToolCall {
+  id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+}
+
+export interface AntigravityTranscriptStep {
+  step_index: number;
+  source?: string;
+  type?: string;
+  status?: string;
+  error?: string;
+  created_at?: string;
+  thinking?: string;
+  content?: string;
+  tool_calls?: AntigravityTranscriptToolCall[];
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  output_tokens?: number;
+  truncated_fields?: string[];
+}
+
+export interface AntigravityAutonomousHost {
+  readonly provider: string;
+  readonly logger: Logger;
+  getSessionId(): string | null;
+  isClosed(): boolean;
+  isForegroundActive(): boolean;
+  registerToolSnapshot(snapshot: AntigravityACPToolSnapshot): AgentTimelineItem;
+  getToolSnapshot(toolCallId: string): AntigravityACPToolSnapshot | undefined;
+  emitEvent(event: AgentStreamEvent): void;
+  cancelProviderSession(): Promise<void>;
+  resetProviderSessionCursor(): Promise<boolean>;
+}
+
+export interface AntigravityAutonomousMonitorOptions {
+  brainDir: string;
+  pollIntervalMs?: number;
+}
+
+interface PendingAutonomousToolCall {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+interface TranscriptReadResult {
+  steps: AntigravityTranscriptStep[];
+  fullStepIndices: Set<number>;
+  hasFullFile: boolean;
+}
+
+export function isAntigravityACPSession(input: {
+  provider: string;
+  initialize?: InitializeResponse | null;
+  runtimeCommand?: AntigravityRuntimeCommandInput;
+  defaultCommand?: readonly string[];
+  antigravityBrainDir?: string;
+}): boolean {
+  if (input.antigravityBrainDir !== undefined) {
+    return true;
+  }
+  if (input.provider === "antigravity" || input.provider === "agy") {
+    return true;
+  }
+  const agentName = input.initialize?.agentInfo?.name;
+  if (typeof agentName === "string" && /antigravity/i.test(agentName)) {
+    return true;
+  }
+  const capabilitiesMeta = input.initialize?.agentCapabilities?._meta;
+  if (isRecord(capabilitiesMeta) && "antigravity" in capabilitiesMeta) {
+    return true;
+  }
+  const candidateBinaries = [
+    extractCommandBinary(input.runtimeCommand),
+    extractCommandBinary(input.defaultCommand),
+  ];
+  for (const binary of candidateBinaries) {
+    if (!binary) continue;
+    const base = path.win32.basename(path.posix.basename(binary));
+    if (ANTIGRAVITY_BINARY_PATTERN.test(base)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveAntigravityBrainDir(
+  env: Record<string, string | undefined>,
+  explicitBrainDir?: string,
+): string {
+  if (explicitBrainDir) {
+    return explicitBrainDir;
+  }
+  const explicitAppData = env.ANTIGRAVITY_CLI_APP_DATA_DIR?.trim();
+  if (explicitAppData) {
+    return path.join(explicitAppData, "brain");
+  }
+  const home = env.USERPROFILE?.trim() || env.HOME?.trim() || homedir();
+  return path.join(home, ".gemini", "antigravity-cli", "brain");
+}
+
+function extractCommandBinary(command: AntigravityRuntimeCommandInput | undefined): string | null {
+  if (!command) return null;
+  if (typeof command === "string") {
+    const trimmed = command.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('"')) {
+      const closing = trimmed.indexOf('"', 1);
+      return closing > 1 ? trimmed.slice(1, closing) : trimmed.slice(1);
+    }
+    return trimmed.split(/\s+/)[0] ?? null;
+  }
+  if (Array.isArray(command)) {
+    return typeof command[0] === "string" ? command[0] : null;
+  }
+  if ("mode" in command && command.mode === "replace" && Array.isArray(command.argv)) {
+    return typeof command.argv[0] === "string" ? command.argv[0] : null;
+  }
+  return null;
+}
+
+function parseCompleteJsonlSteps(raw: string): AntigravityTranscriptStep[] {
+  if (!raw) return [];
+  const lines = raw.split(/\r?\n/);
+  // Drop the trailing segment after the last newline so partial in-progress writes
+  // are never parsed until the writer finishes terminating the line with '\n'.
+  lines.pop();
+
+  const steps: AntigravityTranscriptStep[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        isRecord(parsed) &&
+        typeof parsed.step_index === "number" &&
+        Number.isInteger(parsed.step_index)
+      ) {
+        steps.push(parsed as unknown as AntigravityTranscriptStep);
+      }
+    } catch {
+      // Ignore malformed lines rather than breaking the watcher.
+    }
+  }
+  return steps;
+}
+
+function normalizeCompactArgs(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!args) return {};
+  const normalized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (
+        (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        trimmed === "true" ||
+        trimmed === "false" ||
+        /^-?\d+(?:\.\d+)?$/.test(trimmed) ||
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]"))
+      ) {
+        try {
+          normalized[key] = JSON.parse(trimmed);
+          continue;
+        } catch {
+          // Keep original string if not valid JSON literal.
+        }
+      }
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+}
+
+function normalizeCompactStep(step: AntigravityTranscriptStep): AntigravityTranscriptStep {
+  if (!step.tool_calls?.length) {
+    return step;
+  }
+  return {
+    ...step,
+    tool_calls: step.tool_calls.map((tc) => ({
+      ...tc,
+      args: tc.args ? normalizeCompactArgs(tc.args) : undefined,
+    })),
+  };
+}
+
+class IncrementalJsonlFileCache {
+  private filePath: string | null = null;
+  private parsedBytes = 0;
+  private lastStatSize = -1;
+  private lastStatMtimeMs = -1;
+  private hasFile = false;
+  private steps: AntigravityTranscriptStep[] = [];
+
+  reset(): void {
+    this.filePath = null;
+    this.parsedBytes = 0;
+    this.lastStatSize = -1;
+    this.lastStatMtimeMs = -1;
+    this.hasFile = false;
+    this.steps = [];
+  }
+
+  async readSteps(
+    targetPath: string,
+    transform?: (step: AntigravityTranscriptStep) => AntigravityTranscriptStep,
+  ): Promise<{ exists: boolean; changed: boolean; steps: readonly AntigravityTranscriptStep[] }> {
+    if (this.filePath !== targetPath) {
+      this.reset();
+      this.filePath = targetPath;
+    }
+
+    const stat = await fs.stat(targetPath).catch(() => null);
+    if (!stat) {
+      const changed = this.hasFile;
+      this.parsedBytes = 0;
+      this.lastStatSize = -1;
+      this.lastStatMtimeMs = -1;
+      this.hasFile = false;
+      this.steps = [];
+      return { exists: false, changed, steps: this.steps };
+    }
+
+    if (
+      this.hasFile &&
+      stat.size === this.lastStatSize &&
+      stat.mtimeMs === this.lastStatMtimeMs &&
+      this.parsedBytes === stat.size
+    ) {
+      return { exists: true, changed: false, steps: this.steps };
+    }
+
+    if (stat.size < this.parsedBytes) {
+      this.parsedBytes = 0;
+      this.steps = [];
+    }
+
+    const wasPresent = this.hasFile;
+    this.hasFile = true;
+    this.lastStatSize = stat.size;
+    this.lastStatMtimeMs = stat.mtimeMs;
+
+    const bytesToRead = stat.size - this.parsedBytes;
+    if (bytesToRead <= 0) {
+      return { exists: true, changed: !wasPresent, steps: this.steps };
+    }
+
+    let handle: fs.FileHandle | null = null;
+    try {
+      handle = await fs.open(targetPath, "r");
+      const buffer = Buffer.allocUnsafe(bytesToRead);
+      let offset = 0;
+      while (offset < bytesToRead) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          offset,
+          bytesToRead - offset,
+          this.parsedBytes + offset,
+        );
+        if (bytesRead <= 0) {
+          break;
+        }
+        offset += bytesRead;
+      }
+      if (offset <= 0) {
+        return { exists: true, changed: !wasPresent, steps: this.steps };
+      }
+
+      const slice = buffer.subarray(0, offset);
+      const lastNewline = slice.lastIndexOf(0x0a);
+      if (lastNewline === -1) {
+        return { exists: true, changed: !wasPresent, steps: this.steps };
+      }
+
+      const completeBytes = lastNewline + 1;
+      const chunkText = slice.subarray(0, completeBytes).toString("utf8");
+      this.parsedBytes += completeBytes;
+
+      const parsedSteps = parseCompleteJsonlSteps(chunkText);
+      for (const step of parsedSteps) {
+        this.steps.push(transform ? transform(step) : step);
+      }
+      return { exists: true, changed: parsedSteps.length > 0 || !wasPresent, steps: this.steps };
+    } catch {
+      return { exists: this.hasFile, changed: false, steps: this.steps };
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  }
+}
+
+class IncrementalSessionTranscriptReader {
+  private readonly compactCache = new IncrementalJsonlFileCache();
+  private readonly fullCache = new IncrementalJsonlFileCache();
+  private cachedSessionId: string | null = null;
+  private cachedResult: TranscriptReadResult = {
+    steps: [],
+    fullStepIndices: new Set<number>(),
+    hasFullFile: false,
+  };
+
+  reset(): void {
+    this.compactCache.reset();
+    this.fullCache.reset();
+    this.cachedSessionId = null;
+    this.cachedResult = {
+      steps: [],
+      fullStepIndices: new Set<number>(),
+      hasFullFile: false,
+    };
+  }
+
+  async read(brainDir: string, sessionId: string): Promise<TranscriptReadResult> {
+    if (this.cachedSessionId !== sessionId) {
+      this.reset();
+      this.cachedSessionId = sessionId;
+    }
+
+    const logsDir = path.join(brainDir, sessionId, ".system_generated", "logs");
+    const fullPath = path.join(logsDir, "transcript_full.jsonl");
+    const compactPath = path.join(logsDir, "transcript.jsonl");
+
+    const [fullRes, compactRes] = await Promise.all([
+      this.fullCache.readSteps(fullPath),
+      this.compactCache.readSteps(compactPath, normalizeCompactStep),
+    ]);
+
+    if (!fullRes.changed && !compactRes.changed) {
+      return this.cachedResult;
+    }
+
+    const byIndex = new Map<number, AntigravityTranscriptStep>();
+    const fullStepIndices = new Set<number>();
+
+    if (compactRes.exists) {
+      for (const step of compactRes.steps) {
+        byIndex.set(step.step_index, step);
+      }
+    }
+    if (fullRes.exists) {
+      for (const step of fullRes.steps) {
+        byIndex.set(step.step_index, step);
+        fullStepIndices.add(step.step_index);
+      }
+    }
+
+    const steps = Array.from(byIndex.values()).sort((a, b) => a.step_index - b.step_index);
+    this.cachedResult = {
+      steps,
+      fullStepIndices,
+      hasFullFile: fullRes.exists,
+    };
+    return this.cachedResult;
+  }
+}
+
+export async function readAntigravityTranscriptSteps(
+  brainDir: string,
+  sessionId: string,
+): Promise<TranscriptReadResult> {
+  const logsDir = path.join(brainDir, sessionId, ".system_generated", "logs");
+  const fullPath = path.join(logsDir, "transcript_full.jsonl");
+  const compactPath = path.join(logsDir, "transcript.jsonl");
+
+  const [fullRaw, compactRaw] = await Promise.all([
+    fs.readFile(fullPath, "utf8").catch(() => null),
+    fs.readFile(compactPath, "utf8").catch(() => null),
+  ]);
+
+  const byIndex = new Map<number, AntigravityTranscriptStep>();
+  const fullStepIndices = new Set<number>();
+
+  if (compactRaw !== null) {
+    for (const step of parseCompleteJsonlSteps(compactRaw)) {
+      byIndex.set(step.step_index, normalizeCompactStep(step));
+    }
+  }
+  if (fullRaw !== null) {
+    for (const step of parseCompleteJsonlSteps(fullRaw)) {
+      byIndex.set(step.step_index, step);
+      fullStepIndices.add(step.step_index);
+    }
+  }
+
+  const steps = Array.from(byIndex.values()).sort((a, b) => a.step_index - b.step_index);
+  return {
+    steps,
+    fullStepIndices,
+    hasFullFile: fullRaw !== null,
+  };
+}
+
+function stripGenericTimestampHeader(content: string | undefined): string {
+  if (!content) return "";
+  return content.replace(GENERIC_TIMESTAMP_HEADER_PATTERN, "").trim();
+}
+
+function extractCompletedSystemTask(content: string | undefined): {
+  taskId: string;
+  output: string;
+  exitCode: number | undefined;
+} | null {
+  if (!content) return null;
+  const doneMatch = SYSTEM_MESSAGE_TASK_DONE_PATTERN.exec(content);
+  const senderMatch = SYSTEM_MESSAGE_SENDER_TASK_PATTERN.exec(content);
+  const taskId = doneMatch?.[1] ?? senderMatch?.[1];
+  if (!taskId) return null;
+
+  let body = content;
+  const resultMarker = "finished with result:\n";
+  const resultIdx = body.indexOf(resultMarker);
+  if (resultIdx !== -1) {
+    body = body.slice(resultIdx + resultMarker.length);
+  }
+  const closingTagIdx = body.lastIndexOf("</SYSTEM_MESSAGE>");
+  if (closingTagIdx !== -1) {
+    body = body.slice(0, closingTagIdx);
+  }
+  body = body.trim();
+  const exitMatch = COMMAND_EXIT_CODE_PATTERN.exec(body);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : undefined;
+  return {
+    taskId,
+    output: body,
+    exitCode: Number.isFinite(exitCode) ? exitCode : undefined,
+  };
+}
+
+function readStringArg(args: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+function readNumberArg(args: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+function buildExecuteToolSnapshot(
+  callId: string,
+  args: Record<string, unknown>,
+): AntigravityACPToolSnapshot {
+  const command = readStringArg(args, ["CommandLine", "command"]) ?? "run_command";
+  const summary = readStringArg(args, ["toolSummary"]) ?? command;
+  return {
+    toolCallId: callId,
+    title: summary,
+    kind: "execute",
+    status: "in_progress",
+    content: null,
+    locations: null,
+    rawInput: {
+      ...args,
+      command,
+    },
+    rawOutput: undefined,
+  };
+}
+
+function buildReadToolSnapshot(
+  callId: string,
+  filePath: string | undefined,
+  args: Record<string, unknown>,
+): AntigravityACPToolSnapshot {
+  const startLine = readNumberArg(args, ["StartLine", "offset", "line"]);
+  const endLine = readNumberArg(args, ["EndLine"]);
+  const limit =
+    startLine !== undefined && endLine !== undefined && endLine >= startLine
+      ? endLine - startLine + 1
+      : readNumberArg(args, ["limit"]);
+  return {
+    toolCallId: callId,
+    title: filePath ? `Read ${filePath}` : "Read file",
+    kind: "read",
+    status: "in_progress",
+    content: null,
+    locations: filePath ? [{ path: filePath }] : null,
+    rawInput: {
+      ...args,
+      ...(filePath ? { path: filePath } : {}),
+      ...(startLine !== undefined ? { offset: startLine } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    },
+    rawOutput: undefined,
+  };
+}
+
+function buildEditToolSnapshot(
+  callId: string,
+  normalizedName: string,
+  filePath: string | undefined,
+  args: Record<string, unknown>,
+): AntigravityACPToolSnapshot {
+  const verb = normalizedName === "write_file" ? "Write" : "Edit";
+  const oldString = readStringArg(args, ["Target", "oldString", "oldText"]);
+  const newString = readStringArg(args, ["Replacement", "Content", "newString", "newText"]);
+  return {
+    toolCallId: callId,
+    title: filePath ? `${verb} ${filePath}` : `Run ${normalizedName}`,
+    kind: "edit",
+    status: "in_progress",
+    content:
+      newString !== undefined
+        ? [
+            {
+              type: "diff",
+              path: filePath ?? normalizedName,
+              oldText: oldString ?? null,
+              newText: newString,
+            },
+          ]
+        : null,
+    locations: filePath ? [{ path: filePath }] : null,
+    rawInput: {
+      ...args,
+      ...(filePath ? { path: filePath } : {}),
+      ...(oldString !== undefined ? { oldString } : {}),
+      ...(newString !== undefined ? { newString } : {}),
+    },
+    rawOutput: undefined,
+  };
+}
+
+function buildSearchToolSnapshot(
+  callId: string,
+  normalizedName: string,
+  filePath: string | undefined,
+  args: Record<string, unknown>,
+): AntigravityACPToolSnapshot {
+  const query = readStringArg(args, ["query", "Query", "Pattern", "pattern"]) ?? normalizedName;
+  return {
+    toolCallId: callId,
+    title: `Search ${query}`,
+    kind: "search",
+    status: "in_progress",
+    content: null,
+    locations: filePath ? [{ path: filePath }] : null,
+    rawInput: {
+      ...args,
+      query,
+    },
+    rawOutput: undefined,
+  };
+}
+
+const SEARCH_TOOL_NAMES = new Set(["search_web", "grep_search", "find_by_name"]);
+
+function buildInitialToolSnapshot(
+  callId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): AntigravityACPToolSnapshot {
+  const normalizedName = toolName.trim() || "tool";
+  if (normalizedName === "run_command") {
+    return buildExecuteToolSnapshot(callId, args);
+  }
+  const filePath = readStringArg(args, ["Path", "path", "filePath", "file"]);
+  if (normalizedName === "read_file") {
+    return buildReadToolSnapshot(callId, filePath, args);
+  }
+  if (normalizedName === "edit_file" || normalizedName === "write_file") {
+    return buildEditToolSnapshot(callId, normalizedName, filePath, args);
+  }
+  if (SEARCH_TOOL_NAMES.has(normalizedName)) {
+    return buildSearchToolSnapshot(callId, normalizedName, filePath, args);
+  }
+  return {
+    toolCallId: callId,
+    title: readStringArg(args, ["toolSummary"]) ?? `Run ${normalizedName}`,
+    kind: "other",
+    status: "in_progress",
+    content: null,
+    locations: filePath ? [{ path: filePath }] : null,
+    rawInput: args,
+    rawOutput: undefined,
+  };
+}
+
+function buildGenericRawOutput(
+  isError: boolean,
+  stepError: string | undefined,
+  cleanedOutput: string,
+  exitCode: number | undefined,
+): Record<string, unknown> {
+  if (isError) {
+    return {
+      error: stepError ?? (cleanedOutput || "Tool call failed"),
+      output: cleanedOutput || undefined,
+    };
+  }
+  return {
+    output: cleanedOutput || undefined,
+    content: cleanedOutput || undefined,
+    ...(Number.isFinite(exitCode) ? { exitCode } : {}),
+  };
+}
+
+function accumulateStepUsage(
+  current: AgentUsage | undefined,
+  step: AntigravityTranscriptStep,
+): AgentUsage | undefined {
+  const input = typeof step.input_tokens === "number" ? step.input_tokens : undefined;
+  const cached = typeof step.cache_read_tokens === "number" ? step.cache_read_tokens : undefined;
+  const output = typeof step.output_tokens === "number" ? step.output_tokens : undefined;
+  if (input === undefined && cached === undefined && output === undefined) {
+    return current;
+  }
+  return {
+    inputTokens: (current?.inputTokens ?? 0) + (input ?? 0),
+    cachedInputTokens:
+      current?.cachedInputTokens !== undefined || cached !== undefined
+        ? (current?.cachedInputTokens ?? 0) + (cached ?? 0)
+        : undefined,
+    outputTokens: (current?.outputTokens ?? 0) + (output ?? 0),
+  };
+}
+
+function isConversationTimelineEvent(event: AgentStreamEvent): boolean {
+  return event.type === "timeline";
+}
+
+export class AntigravityAutonomousMonitor {
+  private readonly host: AntigravityAutonomousHost;
+  private readonly brainDir: string;
+  private readonly pollIntervalMs: number;
+  private readonly transcriptReader = new IncrementalSessionTranscriptReader();
+
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private fsWatcher: FSWatcher | null = null;
+  private watchedSessionId: string | null = null;
+  private pollInFlight: Promise<void> | null = null;
+  private pollRequestedAgain = false;
+  private cursorSyncInFlight: Promise<boolean> | null = null;
+
+  private cursorStepIndex = -1;
+  private baselineInitialized = false;
+  private foregroundStartStepIndex = -1;
+  private readonly foregroundAssistantByMessageId = new Map<string, string>();
+  private readonly foregroundAssistantTexts = new Set<string>();
+
+  private activeAutonomousTurnId: string | null = null;
+  private awaitingPlannerResponse = false;
+  private pendingToolCalls: PendingAutonomousToolCall[] = [];
+  private currentAutonomousUsage: AgentUsage | undefined;
+  private readonly truncatedWaitCounts = new Map<number, number>();
+
+  private readonly openBackgroundTaskIds = new Set<string>();
+  private readonly autonomousBackgroundToolCalls = new Map<string, string>();
+
+  private hasProjectedAutonomousSteps = false;
+  private readonly projectedAssistantTexts = new Set<string>();
+  private readonly projectedReasoningTexts = new Set<string>();
+  private readonly projectedToolTitles = new Set<string>();
+
+  // Layer-2 fallback catchup state when provider session cursor reset is unavailable or skipped
+  private catchupGuardActive = false;
+  private catchupPrePromptStepIndex = -1;
+  private catchupRedispatched = false;
+  private catchupBufferedEvents: AgentStreamEvent[] = [];
+  private catchupConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(host: AntigravityAutonomousHost, options: AntigravityAutonomousMonitorOptions) {
+    this.host = host;
+    this.brainDir = options.brainDir;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  }
+
+  get activeTurnId(): string | null {
+    return this.activeAutonomousTurnId;
+  }
+
+  hasActiveTurn(): boolean {
+    return this.activeAutonomousTurnId !== null;
+  }
+
+  async hasPendingActivity(): Promise<boolean> {
+    if (this.activeAutonomousTurnId !== null || this.cursorSyncInFlight !== null) {
+      return true;
+    }
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || this.host.isClosed()) {
+      return false;
+    }
+    const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+    this.rebuildOpenBackgroundTasks(steps);
+    return this.openBackgroundTaskIds.size > 0;
+  }
+
+  async onSessionInitialized(): Promise<void> {
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || this.host.isClosed()) {
+      return;
+    }
+    const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+    this.rebuildOpenBackgroundTasks(steps);
+    const maxStep = steps.length > 0 ? steps[steps.length - 1]!.step_index : -1;
+    this.cursorStepIndex = maxStep;
+    this.baselineInitialized = true;
+    if (!this.host.isForegroundActive()) {
+      this.startIdleWatch();
+    }
+  }
+
+  recordForegroundAssistantText(text: string, messageId?: string): void {
+    const trimmed = text.trim();
+    if (trimmed) {
+      this.foregroundAssistantTexts.add(trimmed);
+    }
+    if (messageId) {
+      const next = (this.foregroundAssistantByMessageId.get(messageId) ?? "") + text;
+      this.foregroundAssistantByMessageId.set(messageId, next);
+      const nextTrimmed = next.trim();
+      if (nextTrimmed) {
+        this.foregroundAssistantTexts.add(nextTrimmed);
+      }
+    }
+  }
+
+  async onForegroundTurnStarting(): Promise<void> {
+    this.stopIdleWatch();
+    this.clearCatchupGuard();
+    this.foregroundAssistantByMessageId.clear();
+    this.foregroundAssistantTexts.clear();
+
+    if (this.cursorSyncInFlight) {
+      await this.cursorSyncInFlight;
+    }
+
+    const sessionId = this.host.getSessionId();
+    if (sessionId && !this.host.isClosed()) {
+      // Flush any autonomous steps that already landed on disk between poll ticks
+      // before opening the new foreground turn.
+      await this.pollOnce({ skipPostTurnSync: true });
+    }
+
+    if (this.activeAutonomousTurnId !== null) {
+      const canceledTurnId = this.activeAutonomousTurnId;
+      try {
+        await this.host.cancelProviderSession();
+      } catch (error) {
+        this.host.logger.debug(
+          { err: error, turnId: canceledTurnId },
+          "Antigravity autonomous cancel during foreground preemption failed",
+        );
+      }
+      if (this.activeAutonomousTurnId === canceledTurnId) {
+        this.synthesizeCanceledAutonomousToolCalls();
+        this.resetActiveAutonomousTurnState();
+        this.host.emitEvent({
+          type: "turn_canceled",
+          provider: this.host.provider,
+          reason: "Interrupted by foreground turn",
+          turnId: canceledTurnId,
+        });
+      }
+    }
+
+    this.foregroundStartStepIndex = this.cursorStepIndex;
+  }
+
+  async prepareForegroundDispatch(): Promise<void> {
+    if (this.cursorSyncInFlight) {
+      await this.cursorSyncInFlight;
+    }
+    if (!this.hasProjectedAutonomousSteps || this.host.isClosed()) {
+      return;
+    }
+
+    const sessionId = this.host.getSessionId();
+    let maxStepIndex = this.cursorStepIndex;
+    if (sessionId) {
+      const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+      this.rebuildOpenBackgroundTasks(steps);
+      if (steps.length > 0) {
+        maxStepIndex = Math.max(maxStepIndex, steps[steps.length - 1]!.step_index);
+      }
+    }
+
+    // Layer 1: When no background task is currently running inside agy, reset the
+    // ACP session cursor in place (close+resume or silent loadSession) so agy's
+    // internal step cursor jumps cleanly to EOF with zero replayed notifications
+    // and zero swallowed prompt.
+    if (this.openBackgroundTaskIds.size === 0) {
+      const synced = await this.syncProviderCursorNow(maxStepIndex);
+      if (synced) {
+        return;
+      }
+    }
+
+    // Layer 2: Keep live background daemons untouched (or handle connections without
+    // cursor reset support) by buffering stale replay notifications on the first prompt
+    // dispatch and re-dispatching if agy prematurely resolves end_turn on stale steps.
+    this.catchupGuardActive = true;
+    this.catchupPrePromptStepIndex = maxStepIndex;
+    this.catchupRedispatched = false;
+    this.catchupBufferedEvents = [];
+    this.armCatchupConfirmTimer();
+  }
+
+  interceptForegroundEvents(events: AgentStreamEvent[]): AgentStreamEvent[] {
+    if (!this.catchupGuardActive) {
+      return events;
+    }
+    const passThrough: AgentStreamEvent[] = [];
+    for (const event of events) {
+      if (isConversationTimelineEvent(event)) {
+        this.catchupBufferedEvents.push(event);
+      } else {
+        passThrough.push(event);
+      }
+    }
+    return passThrough;
+  }
+
+  onLiveProviderInteraction(): void {
+    if (!this.catchupGuardActive) {
+      return;
+    }
+    this.flushAndDisarmCatchupGuard();
+  }
+
+  async shouldRedispatchAfterPromptResponse(
+    stopReason: PromptResponse["stopReason"],
+  ): Promise<boolean> {
+    if (!this.catchupGuardActive) {
+      return false;
+    }
+
+    this.clearCatchupTimer();
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || stopReason !== "end_turn" || this.catchupRedispatched) {
+      this.flushAndDisarmCatchupGuard();
+      return false;
+    }
+
+    const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+    this.rebuildOpenBackgroundTasks(steps);
+    const hasNewModelStep = steps.some(
+      (step) => step.step_index > this.catchupPrePromptStepIndex && step.source === "MODEL",
+    );
+
+    if (!hasNewModelStep) {
+      const latestStep =
+        steps.length > 0 ? steps[steps.length - 1]!.step_index : this.catchupPrePromptStepIndex;
+      this.cursorStepIndex = Math.max(this.cursorStepIndex, latestStep);
+      this.catchupBufferedEvents = [];
+      this.catchupGuardActive = false;
+      this.catchupRedispatched = true;
+      this.clearProjectedDedupeState();
+      this.host.logger.info(
+        { sessionId, prePromptStepIndex: this.catchupPrePromptStepIndex },
+        "Antigravity ACP flushed buffered autonomous steps before model execution; re-dispatching prompt",
+      );
+      return true;
+    }
+
+    this.flushAndDisarmCatchupGuard();
+    return false;
+  }
+
+  onForegroundTurnSettled(): void {
+    this.flushAndDisarmCatchupGuard();
+    if (this.host.isClosed()) {
+      return;
+    }
+    void this.anchorAfterForegroundAndWatch();
+  }
+
+  async interrupt(): Promise<boolean> {
+    if (!this.activeAutonomousTurnId) {
+      return false;
+    }
+    const turnId = this.activeAutonomousTurnId;
+    try {
+      await this.host.cancelProviderSession();
+    } catch (error) {
+      this.host.logger.debug({ err: error, turnId }, "Antigravity autonomous cancel failed");
+    }
+
+    const sessionId = this.host.getSessionId();
+    if (sessionId) {
+      const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+      this.rebuildOpenBackgroundTasks(steps);
+      if (steps.length > 0) {
+        this.cursorStepIndex = Math.max(this.cursorStepIndex, steps[steps.length - 1]!.step_index);
+      }
+    }
+
+    if (this.activeAutonomousTurnId === turnId) {
+      this.synthesizeCanceledAutonomousToolCalls();
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_canceled",
+        provider: this.host.provider,
+        reason: "Interrupted",
+        turnId,
+      });
+    }
+    return true;
+  }
+
+  failOnProcessExit(
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    stderrChunks: readonly string[],
+  ): void {
+    this.stopIdleWatch();
+    this.clearCatchupGuard();
+    if (!this.activeAutonomousTurnId) {
+      return;
+    }
+    const turnId = this.activeAutonomousTurnId;
+    this.synthesizeCanceledAutonomousToolCalls();
+    this.resetActiveAutonomousTurnState();
+    this.host.emitEvent({
+      type: "turn_failed",
+      provider: this.host.provider,
+      error: `ACP agent exited unexpectedly (${code ?? "null"}${signal ? `, ${signal}` : ""})`,
+      diagnostic: stderrChunks.join("").trim() || undefined,
+      turnId,
+    });
+  }
+
+  dispose(): void {
+    this.stopIdleWatch();
+    this.clearCatchupGuard();
+    this.resetActiveAutonomousTurnState();
+    this.transcriptReader.reset();
+  }
+
+  private clearProjectedDedupeState(): void {
+    this.hasProjectedAutonomousSteps = false;
+    this.projectedAssistantTexts.clear();
+    this.projectedReasoningTexts.clear();
+    this.projectedToolTitles.clear();
+  }
+
+  private async syncProviderCursorNow(targetMaxStepIndex?: number): Promise<boolean> {
+    if (this.cursorSyncInFlight) {
+      return this.cursorSyncInFlight;
+    }
+    if (!this.hasProjectedAutonomousSteps || this.host.isClosed()) {
+      return false;
+    }
+    const sessionId = this.host.getSessionId();
+    const syncTask = (async () => {
+      try {
+        const synced = await this.host.resetProviderSessionCursor();
+        if (synced) {
+          if (targetMaxStepIndex !== undefined) {
+            this.cursorStepIndex = Math.max(this.cursorStepIndex, targetMaxStepIndex);
+          }
+          this.clearProjectedDedupeState();
+          return true;
+        }
+      } catch (error) {
+        this.host.logger.debug(
+          { err: error, sessionId },
+          "Antigravity ACP cursor reset failed; falling back to catchup guard",
+        );
+      }
+      return false;
+    })().finally(() => {
+      this.cursorSyncInFlight = null;
+    });
+    this.cursorSyncInFlight = syncTask;
+    return syncTask;
+  }
+
+  private async anchorAfterForegroundAndWatch(): Promise<void> {
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || this.host.isClosed() || this.host.isForegroundActive()) {
+      return;
+    }
+
+    const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+    this.rebuildOpenBackgroundTasks(steps);
+
+    if (steps.length > 0) {
+      const anchor = this.computePostForegroundAnchor(steps);
+      this.cursorStepIndex = anchor;
+      this.baselineInitialized = true;
+    } else if (!this.baselineInitialized) {
+      this.cursorStepIndex = -1;
+      this.baselineInitialized = true;
+    }
+
+    this.foregroundAssistantByMessageId.clear();
+    this.foregroundAssistantTexts.clear();
+
+    if (!this.host.isClosed() && !this.host.isForegroundActive()) {
+      this.startIdleWatch();
+      await this.pollOnce();
+    }
+  }
+
+  /**
+   * Computes the baseline cursor after a foreground turn completes. If a fast
+   * background task already wrote a trailing `<SYSTEM_MESSAGE>` step on disk
+   * right after the foreground turn's terminal `PLANNER_RESPONSE`, anchor just
+   * before that `<SYSTEM_MESSAGE>` so it is immediately projected as an
+   * autonomous turn instead of being skipped.
+   */
+  private computePostForegroundAnchor(steps: AntigravityTranscriptStep[]): number {
+    const maxStepIndex = steps[steps.length - 1]!.step_index;
+    const turnSteps = steps.filter((s) => s.step_index > this.foregroundStartStepIndex);
+    if (turnSteps.length === 0) {
+      return Math.max(this.cursorStepIndex, maxStepIndex);
+    }
+
+    let seenForegroundTerminalPlanner = false;
+    for (let i = 0; i < turnSteps.length; i += 1) {
+      const step = turnSteps[i]!;
+      if (
+        step.source === "MODEL" &&
+        step.type === "PLANNER_RESPONSE" &&
+        (!step.tool_calls || step.tool_calls.length === 0)
+      ) {
+        seenForegroundTerminalPlanner = true;
+        continue;
+      }
+
+      if (seenForegroundTerminalPlanner && step.source === "SYSTEM") {
+        // Check whether any subsequent PLANNER_RESPONSE after this SYSTEM step was
+        // already emitted during the foreground turn.
+        const subsequentPlanner = turnSteps
+          .slice(i + 1)
+          .find((s) => s.source === "MODEL" && s.type === "PLANNER_RESPONSE");
+        const alreadyEmittedInForeground =
+          subsequentPlanner?.content !== undefined &&
+          this.foregroundAssistantTexts.has(subsequentPlanner.content.trim());
+        if (!alreadyEmittedInForeground) {
+          return step.step_index - 1;
+        }
+      }
+    }
+
+    return Math.max(this.cursorStepIndex, maxStepIndex);
+  }
+
+  private startIdleWatch(): void {
+    if (this.host.isClosed() || this.host.isForegroundActive()) {
+      return;
+    }
+    this.ensureFsWatcher();
+    this.scheduleNextPoll();
+  }
+
+  private stopIdleWatch(): void {
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.fsWatcher !== null) {
+      this.fsWatcher.close();
+      this.fsWatcher = null;
+      this.watchedSessionId = null;
+    }
+  }
+
+  private scheduleNextPoll(): void {
+    if (this.pollTimer !== null || this.host.isClosed() || this.host.isForegroundActive()) {
+      return;
+    }
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.pollOnce().finally(() => {
+        if (!this.host.isClosed() && !this.host.isForegroundActive()) {
+          this.ensureFsWatcher();
+          this.scheduleNextPoll();
+        }
+      });
+    }, this.pollIntervalMs);
+    this.pollTimer.unref?.();
+  }
+
+  private ensureFsWatcher(): void {
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || (this.fsWatcher !== null && this.watchedSessionId === sessionId)) {
+      return;
+    }
+    if (this.fsWatcher !== null) {
+      this.fsWatcher.close();
+      this.fsWatcher = null;
+      this.watchedSessionId = null;
+    }
+    const logsDir = path.join(this.brainDir, sessionId, ".system_generated", "logs");
+    try {
+      this.fsWatcher = watch(logsDir, { persistent: false }, (_eventType, filename) => {
+        if (!filename || filename === "transcript.jsonl" || filename === "transcript_full.jsonl") {
+          void this.pollOnce();
+        }
+      });
+      this.fsWatcher.on("error", () => {
+        this.fsWatcher?.close();
+        this.fsWatcher = null;
+        this.watchedSessionId = null;
+      });
+      this.watchedSessionId = sessionId;
+    } catch {
+      // Directory may not exist yet before the first step is written; poll timer will retry.
+    }
+  }
+
+  async pollOnce(options?: { skipPostTurnSync?: boolean }): Promise<void> {
+    if (this.pollInFlight) {
+      this.pollRequestedAgain = true;
+      return this.pollInFlight;
+    }
+
+    const skipPostTurnSync = options?.skipPostTurnSync ?? false;
+    this.pollInFlight = (async () => {
+      do {
+        this.pollRequestedAgain = false;
+        await this.processNewTranscriptSteps(skipPostTurnSync);
+      } while (this.pollRequestedAgain && !this.host.isClosed() && !this.host.isForegroundActive());
+    })().finally(() => {
+      this.pollInFlight = null;
+    });
+
+    return this.pollInFlight;
+  }
+
+  private async processNewTranscriptSteps(skipPostTurnSync: boolean): Promise<void> {
+    const sessionId = this.host.getSessionId();
+    if (!sessionId || this.host.isClosed() || this.host.isForegroundActive()) {
+      return;
+    }
+
+    const { steps, fullStepIndices, hasFullFile } = await this.transcriptReader.read(
+      this.brainDir,
+      sessionId,
+    );
+    if (steps.length === 0) {
+      return;
+    }
+
+    this.rebuildOpenBackgroundTasks(steps);
+
+    if (!this.baselineInitialized) {
+      this.cursorStepIndex = steps[steps.length - 1]!.step_index;
+      this.baselineInitialized = true;
+      return;
+    }
+
+    const settledAutonomousTurn = this.consumeUnseenSteps(steps, fullStepIndices, hasFullFile);
+    if (settledAutonomousTurn && this.shouldSyncProviderCursorAfterTurn(skipPostTurnSync)) {
+      await this.syncProviderCursorNow(this.cursorStepIndex);
+    }
+  }
+
+  private consumeUnseenSteps(
+    steps: readonly AntigravityTranscriptStep[],
+    fullStepIndices: ReadonlySet<number>,
+    hasFullFile: boolean,
+  ): boolean {
+    let settledAutonomousTurn = false;
+    for (const step of steps) {
+      if (this.host.isClosed() || this.host.isForegroundActive()) {
+        return false;
+      }
+      if (step.step_index <= this.cursorStepIndex) {
+        continue;
+      }
+      if (this.shouldWaitForFullTranscriptStep(step, fullStepIndices, hasFullFile)) {
+        return false;
+      }
+
+      const wasActive = this.activeAutonomousTurnId !== null;
+      this.projectStep(step);
+      this.cursorStepIndex = step.step_index;
+      if (this.didAutonomousTurnJustSettle(wasActive, step)) {
+        settledAutonomousTurn = true;
+      }
+    }
+    return settledAutonomousTurn;
+  }
+
+  private shouldWaitForFullTranscriptStep(
+    step: AntigravityTranscriptStep,
+    fullStepIndices: ReadonlySet<number>,
+    hasFullFile: boolean,
+  ): boolean {
+    // If compact transcript truncated this step and transcript_full.jsonl exists on disk
+    // but hasn't flushed this line yet, wait briefly before falling back to compact.
+    if (hasFullFile && step.truncated_fields?.length && !fullStepIndices.has(step.step_index)) {
+      const waited = (this.truncatedWaitCounts.get(step.step_index) ?? 0) + 1;
+      if (waited <= MAX_FULL_TRANSCRIPT_WAIT_TICKS) {
+        this.truncatedWaitCounts.set(step.step_index, waited);
+        this.pollRequestedAgain = false;
+        return true;
+      }
+    }
+    this.truncatedWaitCounts.delete(step.step_index);
+    return false;
+  }
+
+  private didAutonomousTurnJustSettle(
+    wasActive: boolean,
+    step: AntigravityTranscriptStep,
+  ): boolean {
+    return (
+      !this.activeAutonomousTurnId &&
+      (wasActive || step.source === "MODEL" || step.source === "SYSTEM")
+    );
+  }
+
+  private shouldSyncProviderCursorAfterTurn(skipPostTurnSync: boolean): boolean {
+    return (
+      !skipPostTurnSync &&
+      !this.activeAutonomousTurnId &&
+      this.hasProjectedAutonomousSteps &&
+      this.openBackgroundTaskIds.size === 0 &&
+      !this.host.isClosed() &&
+      !this.host.isForegroundActive()
+    );
+  }
+
+  private projectStep(step: AntigravityTranscriptStep): void {
+    if (step.source === "USER_EXPLICIT" || step.type === "USER_INPUT") {
+      return;
+    }
+
+    const turnId = this.ensureAutonomousTurnStarted(step);
+    if (!turnId) {
+      return;
+    }
+    this.hasProjectedAutonomousSteps = true;
+
+    if (step.source === "SYSTEM") {
+      this.projectSystemStep(step, turnId);
+      return;
+    }
+
+    if (step.type === "PLANNER_RESPONSE") {
+      this.projectPlannerResponseStep(step, turnId);
+      return;
+    }
+
+    if (step.type === "GENERIC") {
+      this.projectGenericStep(step, turnId);
+      return;
+    }
+
+    this.settleAbnormalStepStatus(step, turnId);
+  }
+
+  private ensureAutonomousTurnStarted(step: AntigravityTranscriptStep): string | null {
+    if (this.activeAutonomousTurnId !== null) {
+      return this.activeAutonomousTurnId;
+    }
+    if (step.source !== "SYSTEM" && step.source !== "MODEL") {
+      return null;
+    }
+    const turnId = `autonomous-${randomUUID()}`;
+    this.activeAutonomousTurnId = turnId;
+    this.awaitingPlannerResponse = true;
+    this.pendingToolCalls = [];
+    this.currentAutonomousUsage = undefined;
+    this.hasProjectedAutonomousSteps = true;
+    this.host.emitEvent({
+      type: "turn_started",
+      provider: this.host.provider,
+      turnId,
+    });
+    return turnId;
+  }
+
+  private projectSystemStep(step: AntigravityTranscriptStep, turnId: string): void {
+    this.awaitingPlannerResponse = true;
+    const completedTask = extractCompletedSystemTask(step.content);
+    if (!completedTask) {
+      return;
+    }
+    this.openBackgroundTaskIds.delete(completedTask.taskId);
+    const trackedCallId = this.autonomousBackgroundToolCalls.get(completedTask.taskId);
+    if (!trackedCallId) {
+      return;
+    }
+    this.autonomousBackgroundToolCalls.delete(completedTask.taskId);
+    const existing = this.host.getToolSnapshot(trackedCallId);
+    if (!existing) {
+      return;
+    }
+    const failed = completedTask.exitCode !== undefined && completedTask.exitCode !== 0;
+    const updated: AntigravityACPToolSnapshot = {
+      ...existing,
+      status: failed ? "failed" : "completed",
+      content: completedTask.output
+        ? [{ type: "content", content: { type: "text", text: completedTask.output } }]
+        : existing.content,
+      rawOutput: {
+        output: completedTask.output,
+        ...(completedTask.exitCode !== undefined ? { exitCode: completedTask.exitCode } : {}),
+        ...(failed ? { message: `Command exited with code ${completedTask.exitCode}` } : {}),
+      },
+    };
+    const item = this.host.registerToolSnapshot(updated);
+    this.host.emitEvent({
+      type: "timeline",
+      provider: this.host.provider,
+      turnId,
+      item,
+    });
+  }
+
+  private projectPlannerResponseStep(step: AntigravityTranscriptStep, turnId: string): void {
+    this.currentAutonomousUsage = accumulateStepUsage(this.currentAutonomousUsage, step);
+
+    if (step.thinking && step.thinking.trim().length > 0) {
+      this.projectedReasoningTexts.add(step.thinking.trim());
+      this.host.emitEvent({
+        type: "timeline",
+        provider: this.host.provider,
+        turnId,
+        item: {
+          type: "reasoning",
+          text: step.thinking,
+        },
+      });
+    }
+
+    this.projectPlannerToolCalls(step, turnId);
+
+    if (step.content && step.content.trim().length > 0) {
+      this.projectedAssistantTexts.add(step.content.trim());
+      this.host.emitEvent({
+        type: "timeline",
+        provider: this.host.provider,
+        turnId,
+        item: {
+          type: "assistant_message",
+          text: step.content,
+          messageId: `agy-auto-msg-${step.step_index}`,
+        },
+      });
+    }
+
+    if (this.settleAbnormalStepStatus(step, turnId)) {
+      return;
+    }
+
+    if (!this.awaitingPlannerResponse && this.pendingToolCalls.length === 0) {
+      const usage = this.currentAutonomousUsage;
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_completed",
+        provider: this.host.provider,
+        usage,
+        turnId,
+      });
+    }
+  }
+
+  private projectPlannerToolCalls(step: AntigravityTranscriptStep, turnId: string): void {
+    const toolCalls = step.tool_calls ?? [];
+    if (toolCalls.length === 0) {
+      this.awaitingPlannerResponse = false;
+      return;
+    }
+    for (let index = 0; index < toolCalls.length; index += 1) {
+      const tc = toolCalls[index]!;
+      const callId = tc.id ?? `agy-auto-${step.step_index}-${index}`;
+      const name = tc.name ?? "tool";
+      const args = isRecord(tc.args) ? tc.args : {};
+      const snapshot = buildInitialToolSnapshot(callId, name, args);
+      this.projectedToolTitles.add(snapshot.title);
+      this.projectedToolTitles.add(`Run ${name}`);
+      const item = this.host.registerToolSnapshot(snapshot);
+      this.pendingToolCalls.push({ callId, name, args });
+      this.host.emitEvent({
+        type: "timeline",
+        provider: this.host.provider,
+        turnId,
+        item,
+      });
+    }
+    this.awaitingPlannerResponse = true;
+  }
+
+  private projectGenericStep(step: AntigravityTranscriptStep, turnId: string): void {
+    const pending = this.pendingToolCalls.shift();
+    const cleanedOutput = stripGenericTimestampHeader(step.content);
+    const runningMatch = BACKGROUND_TASK_RUNNING_PATTERN.exec(cleanedOutput);
+    if (step.status === "RUNNING" && runningMatch?.[1]) {
+      this.openBackgroundTaskIds.add(runningMatch[1]);
+      if (pending) {
+        this.autonomousBackgroundToolCalls.set(runningMatch[1], pending.callId);
+      }
+    }
+
+    if (!pending) {
+      return;
+    }
+    const existing = this.host.getToolSnapshot(pending.callId);
+    if (!existing) {
+      return;
+    }
+
+    const isError = step.status === "ERROR";
+    const exitMatch = COMMAND_EXIT_CODE_PATTERN.exec(cleanedOutput);
+    const exitCode = exitMatch ? Number(exitMatch[1]) : undefined;
+    const updated: AntigravityACPToolSnapshot = {
+      ...existing,
+      status: isError ? "failed" : "completed",
+      content: cleanedOutput
+        ? [{ type: "content", content: { type: "text", text: cleanedOutput } }]
+        : existing.content,
+      rawOutput: buildGenericRawOutput(isError, step.error, cleanedOutput, exitCode),
+    };
+    const item = this.host.registerToolSnapshot(updated);
+    this.host.emitEvent({
+      type: "timeline",
+      provider: this.host.provider,
+      turnId,
+      item,
+    });
+  }
+
+  private settleAbnormalStepStatus(step: AntigravityTranscriptStep, turnId: string): boolean {
+    if (step.status === "CANCELED") {
+      this.synthesizeCanceledAutonomousToolCalls();
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_canceled",
+        provider: this.host.provider,
+        reason: "Canceled",
+        turnId,
+      });
+      return true;
+    }
+
+    if (step.status === "ERROR" || step.type === "ERROR") {
+      this.synthesizeCanceledAutonomousToolCalls();
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_failed",
+        provider: this.host.provider,
+        error:
+          step.error ?? (stripGenericTimestampHeader(step.content) || "Autonomous step failed"),
+        turnId,
+      });
+      return true;
+    }
+
+    return false;
+  }
+
+  private rebuildOpenBackgroundTasks(steps: AntigravityTranscriptStep[]): void {
+    this.openBackgroundTaskIds.clear();
+    for (const step of steps) {
+      if (step.type === "GENERIC" && step.status === "RUNNING" && step.content) {
+        const match = BACKGROUND_TASK_RUNNING_PATTERN.exec(step.content);
+        if (match?.[1]) {
+          this.openBackgroundTaskIds.add(match[1]);
+        }
+      } else if (step.source === "SYSTEM" && step.content) {
+        const completed = extractCompletedSystemTask(step.content);
+        if (completed) {
+          this.openBackgroundTaskIds.delete(completed.taskId);
+        }
+      }
+    }
+  }
+
+  private synthesizeCanceledAutonomousToolCalls(): void {
+    const turnId = this.activeAutonomousTurnId;
+    if (!turnId) return;
+    for (const pending of this.pendingToolCalls) {
+      const existing = this.host.getToolSnapshot(pending.callId);
+      if (!existing || (existing.status !== "in_progress" && existing.status !== "pending")) {
+        continue;
+      }
+      const mapped = this.host.registerToolSnapshot({
+        ...existing,
+        status: "failed",
+        rawOutput: { error: "Interrupted" },
+      });
+      if (mapped.type === "tool_call") {
+        this.host.emitEvent({
+          type: "timeline",
+          provider: this.host.provider,
+          turnId,
+          item: {
+            ...mapped,
+            status: "canceled",
+            error: null,
+          },
+        });
+      }
+    }
+  }
+
+  private resetActiveAutonomousTurnState(): void {
+    this.activeAutonomousTurnId = null;
+    this.awaitingPlannerResponse = false;
+    this.pendingToolCalls = [];
+    this.currentAutonomousUsage = undefined;
+  }
+
+  private armCatchupConfirmTimer(): void {
+    this.clearCatchupTimer();
+    this.catchupConfirmTimer = setTimeout(() => {
+      this.catchupConfirmTimer = null;
+      if (!this.catchupGuardActive) return;
+      void this.confirmCatchupOrFlushLive();
+    }, CATCHUP_LIVE_CONFIRM_MS);
+    this.catchupConfirmTimer.unref?.();
+  }
+
+  private clearCatchupTimer(): void {
+    if (this.catchupConfirmTimer !== null) {
+      clearTimeout(this.catchupConfirmTimer);
+      this.catchupConfirmTimer = null;
+    }
+  }
+
+  private async confirmCatchupOrFlushLive(): Promise<void> {
+    if (!this.catchupGuardActive) return;
+    // Stale cursor flushes complete in ~100ms. If the prompt is still running after
+    // CATCHUP_LIVE_CONFIRM_MS, it is executing a live turn; emit any non-duplicate
+    // buffered events and stream subsequent updates directly.
+    this.flushAndDisarmCatchupGuard();
+  }
+
+  private flushAndDisarmCatchupGuard(): void {
+    this.clearCatchupTimer();
+    if (!this.catchupGuardActive) {
+      return;
+    }
+    const buffered = this.catchupBufferedEvents;
+    this.catchupBufferedEvents = [];
+    this.catchupGuardActive = false;
+
+    let droppingStalePrefix = true;
+    for (const event of buffered) {
+      if (droppingStalePrefix && this.isDuplicateAutonomousReplayEvent(event)) {
+        continue;
+      }
+      droppingStalePrefix = false;
+      this.host.emitEvent(event);
+    }
+
+    this.clearProjectedDedupeState();
+  }
+
+  private clearCatchupGuard(): void {
+    this.clearCatchupTimer();
+    this.catchupBufferedEvents = [];
+    this.catchupGuardActive = false;
+  }
+
+  private isDuplicateAutonomousReplayEvent(event: AgentStreamEvent): boolean {
+    if (event.type !== "timeline") {
+      return false;
+    }
+    if (event.item.type === "assistant_message") {
+      return this.projectedAssistantTexts.has(event.item.text.trim());
+    }
+    if (event.item.type === "reasoning") {
+      return this.projectedReasoningTexts.has(event.item.text.trim());
+    }
+    if (event.item.type === "tool_call") {
+      const title =
+        typeof event.item.metadata?.title === "string"
+          ? event.item.metadata.title
+          : event.item.name;
+      return this.projectedToolTitles.has(title);
+    }
+    return false;
+  }
+}

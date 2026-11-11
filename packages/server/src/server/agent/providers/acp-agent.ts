@@ -1,4 +1,9 @@
 import { ACPProviderOptionsSchema } from "./acp-options.js";
+import {
+  AntigravityAutonomousMonitor,
+  isAntigravityACPSession,
+  resolveAntigravityBrainDir,
+} from "./acp-antigravity-autonomous.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -558,6 +563,8 @@ interface ACPAgentClientOptions {
    * (e.g. the Knot CLI global registry).
    */
   recreateOnSessionLost?: boolean;
+  antigravityBrainDir?: string;
+  antigravityAutonomousPollMs?: number;
 }
 
 interface ACPAgentSessionOptions {
@@ -604,6 +611,8 @@ interface ACPAgentSessionOptions {
    * re-anchors the handle. Only "session not found" style errors trigger it.
    */
   recreateOnSessionLost?: boolean;
+  antigravityBrainDir?: string;
+  antigravityAutonomousPollMs?: number;
 }
 
 export interface SpawnedACPProcess {
@@ -1050,6 +1059,8 @@ export class ACPAgentClient implements AgentClient {
   protected readonly terminateProcess: ProcessTerminator;
   private readonly resumeAfterLoad: boolean;
   private readonly recreateOnSessionLost: boolean;
+  private readonly antigravityBrainDir?: string;
+  private readonly antigravityAutonomousPollMs?: number;
 
   constructor(options: ACPAgentClientOptions) {
     this.provider = options.provider;
@@ -1081,6 +1092,8 @@ export class ACPAgentClient implements AgentClient {
     this.now = options.now ?? Date.now;
     this.resumeAfterLoad = options.resumeAfterLoad ?? false;
     this.recreateOnSessionLost = options.recreateOnSessionLost ?? false;
+    this.antigravityBrainDir = options.antigravityBrainDir;
+    this.antigravityAutonomousPollMs = options.antigravityAutonomousPollMs;
   }
 
   async createSession(
@@ -1121,6 +1134,8 @@ export class ACPAgentClient implements AgentClient {
         extensionCommandsParser: this.extensionCommandsParser,
         waitForInitialCommands: this.waitForInitialCommands,
         initialCommandsWaitTimeoutMs: this.initialCommandsWaitTimeoutMs,
+        antigravityBrainDir: this.antigravityBrainDir,
+        antigravityAutonomousPollMs: this.antigravityAutonomousPollMs,
       },
     );
     await session.initializeNewSession();
@@ -1183,6 +1198,8 @@ export class ACPAgentClient implements AgentClient {
       initialCommandsWaitTimeoutMs: this.initialCommandsWaitTimeoutMs,
       resumeAfterLoad: this.resumeAfterLoad,
       recreateOnSessionLost: this.recreateOnSessionLost,
+      antigravityBrainDir: this.antigravityBrainDir,
+      antigravityAutonomousPollMs: this.antigravityAutonomousPollMs,
     });
     await session.initializeResumedSession();
     return session;
@@ -1890,8 +1907,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
   private readonly resumeAfterLoad: boolean;
   private readonly recreateOnSessionLost: boolean;
+  private readonly antigravityBrainDir?: string;
+  private readonly antigravityAutonomousPollMs?: number;
+  private antigravityAutonomous: AntigravityAutonomousMonitor | null = null;
+  private syncingAntigravityCursor = false;
   private currentTurnUsage: AgentUsage | undefined;
   private activeForegroundTurnId: string | null = null;
+  private foregroundStarting = false;
   private lastTimelineItem: AgentTimelineItem | null = null;
   private planYieldContinues = 0;
   private fallbackAssistantMessageId: string | null = null;
@@ -1942,6 +1964,55 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.extensionCommandsParser = options.extensionCommandsParser;
     this.resumeAfterLoad = options.resumeAfterLoad ?? false;
     this.recreateOnSessionLost = options.recreateOnSessionLost ?? false;
+    this.antigravityBrainDir = options.antigravityBrainDir;
+    this.antigravityAutonomousPollMs = options.antigravityAutonomousPollMs;
+    this.ensureAntigravityAutonomous(null);
+  }
+
+  private ensureAntigravityAutonomous(initialize: InitializeResponse | null): void {
+    if (this.antigravityAutonomous || this.resumePurpose === "history") {
+      return;
+    }
+    if (
+      !isAntigravityACPSession({
+        provider: this.provider,
+        initialize,
+        runtimeCommand: this.runtimeSettings?.command,
+        defaultCommand: this.defaultCommand,
+        antigravityBrainDir: this.antigravityBrainDir,
+      })
+    ) {
+      return;
+    }
+    const brainDir = resolveAntigravityBrainDir(this.harnessEnvironment, this.antigravityBrainDir);
+    this.antigravityAutonomous = new AntigravityAutonomousMonitor(
+      {
+        provider: this.provider,
+        logger: this.logger,
+        getSessionId: () => this.sessionId,
+        isClosed: () => this.closed || this.historyRuntimeReleased,
+        isForegroundActive: () => this.activeForegroundTurnId !== null,
+        registerToolSnapshot: (rawSnapshot) => {
+          const snapshot = this.toolSnapshotTransformer
+            ? this.toolSnapshotTransformer(rawSnapshot)
+            : rawSnapshot;
+          this.toolCalls.set(snapshot.toolCallId, snapshot);
+          return mapToolSnapshotToTimeline(snapshot, this.terminalEntries);
+        },
+        getToolSnapshot: (toolCallId) => this.toolCalls.get(toolCallId),
+        emitEvent: (event) => this.pushEvent(event),
+        cancelProviderSession: async () => {
+          if (this.connection && this.sessionId && typeof this.connection.cancel === "function") {
+            await this.connection.cancel({ sessionId: this.sessionId });
+          }
+        },
+        resetProviderSessionCursor: () => this.resetAntigravitySessionCursor(),
+      },
+      {
+        brainDir,
+        pollIntervalMs: this.antigravityAutonomousPollMs,
+      },
+    );
   }
 
   get id(): string | null {
@@ -1964,6 +2035,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.child = spawned.child;
       this.connection = spawned.connection;
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
+      this.ensureAntigravityAutonomous(spawned.initialize);
 
       const response = await this.runACPRequest(() =>
         this.connection!.newSession({
@@ -1978,6 +2050,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         await this.sessionUpdate(update);
       }
       await this.applyConfiguredOverrides();
+      await this.antigravityAutonomous?.onSessionInitialized();
     } catch (error) {
       await this.closeAfterInitializationFailure(error);
     }
@@ -2003,6 +2076,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
       this.sessionId = handle.sessionId;
       this.bootstrapThreadEventPending = true;
+      this.ensureAntigravityAutonomous(spawned.initialize);
 
       const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
       if (this.agentCapabilities?.loadSession) {
@@ -2045,6 +2119,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
       if (this.resumePurpose === "history") {
         await this.releaseHistoryRuntime();
+      } else {
+        await this.antigravityAutonomous?.onSessionInitialized();
       }
     } catch (error) {
       if (this.recreateOnSessionLost && isSessionLostError(error)) {
@@ -2153,8 +2229,26 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (this.connection.signal.aborted) {
       throw new Error(describeACPDisconnect(this.child));
     }
-    if (this.activeForegroundTurnId) {
+    if (this.activeForegroundTurnId || this.foregroundStarting) {
       throw new Error("A foreground turn is already active");
+    }
+
+    if (this.antigravityAutonomous) {
+      this.foregroundStarting = true;
+      try {
+        await this.antigravityAutonomous.onForegroundTurnStarting();
+      } finally {
+        this.foregroundStarting = false;
+      }
+      if (this.closed) {
+        throw new Error(`${this.provider} session is closed`);
+      }
+      if (!this.connection || !this.sessionId) {
+        throw new Error(`${this.provider} session is not initialized`);
+      }
+      if (this.connection.signal.aborted) {
+        throw new Error(describeACPDisconnect(this.child));
+      }
     }
 
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
@@ -2788,7 +2882,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     this.cancelPendingPermissions();
 
-    await this.cancelActiveACPPrompt();
+    if (this.activeForegroundTurnId) {
+      await this.cancelActiveACPPrompt();
+      return;
+    }
+
+    await this.antigravityAutonomous?.interrupt();
   }
 
   /**
@@ -2844,18 +2943,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async canStopRuntime(): Promise<boolean> {
-    return (
-      this.activeForegroundTurnId === null &&
-      this.pendingPermissions.size === 0 &&
-      this.pendingUserMessage === null &&
-      !Array.from(this.terminalEntries.values()).some((terminal) => terminal.running)
-    );
+    if (
+      this.activeForegroundTurnId !== null ||
+      this.foregroundStarting ||
+      this.pendingPermissions.size > 0 ||
+      this.pendingUserMessage !== null ||
+      Array.from(this.terminalEntries.values()).some((terminal) => terminal.running)
+    ) {
+      return false;
+    }
+    if (this.antigravityAutonomous && (await this.antigravityAutonomous.hasPendingActivity())) {
+      return false;
+    }
+    return true;
   }
 
   async close(): Promise<void> {
     if (this.closed) {
       return;
     }
+    const hadActiveAutonomousTurn = this.antigravityAutonomous?.hasActiveTurn() ?? false;
+    this.antigravityAutonomous?.dispose();
     this.closed = true;
 
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
@@ -2865,7 +2973,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     if (this.connection && this.sessionId) {
       try {
-        if (this.activeForegroundTurnId) {
+        if (this.activeForegroundTurnId || hadActiveAutonomousTurn) {
           await withTimeout(
             this.connection.cancel({ sessionId: this.sessionId }),
             ACP_CLOSE_REQUEST_TIMEOUT_MS,
@@ -2911,6 +3019,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    this.antigravityAutonomous?.onLiveProviderInteraction();
     const canAutoAccept =
       this.capabilities.supportsAutoAccept !== false &&
       isACPAutoAcceptEnabled(this.config) &&
@@ -2938,13 +3047,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
+    const activeTurnId =
+      this.activeForegroundTurnId ?? this.antigravityAutonomous?.activeTurnId ?? null;
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
       this.pendingPermissions.set(requestId, {
         request,
         options: params.options,
         resolve,
         reject,
-        turnId: this.activeForegroundTurnId,
+        turnId: activeTurnId,
         toolCallId: params.toolCall.toolCallId,
       });
     });
@@ -2953,7 +3064,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       type: "permission_requested",
       provider: this.provider,
       request,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: activeTurnId ?? undefined,
     });
     return promise;
   }
@@ -2973,6 +3084,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     if (params.sessionId !== this.sessionId) {
+      return;
+    }
+    if (this.syncingAntigravityCursor) {
+      if (
+        params.update.sessionUpdate === "available_commands_update" ||
+        params.update.sessionUpdate === "config_option_update"
+      ) {
+        const events = this.translateSessionUpdate(params.update);
+        this.deliverTranslatedEvents(events);
+      }
       return;
     }
 
@@ -3001,7 +3122,21 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    for (const event of events) {
+    const deliverable = this.antigravityAutonomous
+      ? this.antigravityAutonomous.interceptForegroundEvents(events)
+      : events;
+
+    for (const event of deliverable) {
+      if (
+        this.activeForegroundTurnId &&
+        event.type === "timeline" &&
+        event.item.type === "assistant_message"
+      ) {
+        this.antigravityAutonomous?.recordForegroundAssistantText(
+          event.item.text,
+          event.item.messageId,
+        );
+      }
       this.pushEvent(event);
     }
   }
@@ -3074,6 +3209,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async createTerminal(params: CreateTerminalRequest): Promise<{ terminalId: string }> {
+    this.antigravityAutonomous?.onLiveProviderInteraction();
     const terminalId = randomUUID();
     const env = Object.fromEntries(
       (params.env ?? []).map((entry: EnvVariable) => [entry.name, entry.value]),
@@ -3235,6 +3371,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         return;
       }
       if (this.activeForegroundTurnId) {
+        this.antigravityAutonomous?.dispose();
         this.synthesizeCanceledToolCalls();
         this.finishTurn({
           type: "turn_failed",
@@ -3243,7 +3380,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           diagnostic: stderrChunks.join("").trim() || undefined,
           turnId: this.activeForegroundTurnId,
         });
+        return;
       }
+      this.antigravityAutonomous?.failOnProcessExit(code, signal, stderrChunks);
     });
 
     const stream = createLoggedNdJsonStream(
@@ -3681,11 +3820,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         contextWindowMaxTokens,
         contextWindowUsedTokens,
       },
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: this.activeForegroundTurnId ?? this.antigravityAutonomous?.activeTurnId ?? undefined,
     });
   }
 
-  private handlePromptResponse(response: PromptResponse, turnId: string): void {
+  private async handlePromptResponse(response: PromptResponse, turnId: string): Promise<void> {
     if (this.activeForegroundTurnId !== turnId) {
       return;
     }
@@ -3716,6 +3855,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         reason: "Interrupted",
         turnId,
       });
+      return;
+    }
+
+    if (
+      this.activePrompt &&
+      this.antigravityAutonomous &&
+      (await this.antigravityAutonomous.shouldRedispatchAfterPromptResponse(response.stopReason))
+    ) {
+      if (this.closed || this.activeForegroundTurnId !== turnId) {
+        return;
+      }
+      this.fallbackAssistantMessageId = null;
+      this.lastTimelineItem = null;
+      this.dispatchPrompt(turnId, this.activePrompt, randomUUID());
       return;
     }
 
@@ -3771,19 +3924,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     const connection = this.connection;
+    const sessionId = this.sessionId;
     const child = this.child;
     const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
     connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
-    void connection
-      .prompt({
-        sessionId: this.sessionId,
+
+    const runPrompt = async () => {
+      if (this.antigravityAutonomous) {
+        await this.antigravityAutonomous.prepareForegroundDispatch();
+        if (this.closed || this.activeForegroundTurnId !== turnId) {
+          return;
+        }
+      }
+      const response = await connection.prompt({
+        sessionId,
         messageId,
         prompt: toACPContentBlocks(prompt),
-      })
-      .then((response) => {
-        this.handlePromptResponse(response, turnId);
-        return;
-      })
+      });
+      await this.handlePromptResponse(response, turnId);
+    };
+
+    void runPrompt()
       .catch((error) => {
         const summary = summarizeACPRequestError(error);
         this.finishTurn({
@@ -3798,17 +3959,169 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
   }
 
+  private async resetAntigravitySessionCursor(): Promise<boolean> {
+    const syncMethod = this.resolveAntigravityCursorResetMethod();
+    if (!syncMethod || !this.connection || !this.sessionId) {
+      return false;
+    }
+
+    const sessionId = this.sessionId;
+    const savedState = {
+      mode: this.currentMode,
+      model: this.currentModel,
+      availableModels: this.availableModels,
+      thinking: this.thinkingOptionId,
+      featureValues: { ...this.config.featureValues },
+    };
+
+    this.syncingAntigravityCursor = true;
+    try {
+      const stateResponse = await this.executeAntigravityCursorReset(syncMethod, sessionId);
+      await this.restoreStateAfterAntigravityCursorReset(stateResponse, savedState);
+    } finally {
+      this.syncingAntigravityCursor = false;
+    }
+    return true;
+  }
+
+  private resolveAntigravityCursorResetMethod(): "close_resume" | "load" | null {
+    if (!this.connection || !this.sessionId) {
+      return null;
+    }
+    const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
+    const canClose =
+      Boolean(sessionCapabilities?.close) &&
+      typeof this.connection.unstable_closeSession === "function";
+    const canResume =
+      Boolean(sessionCapabilities?.resume) &&
+      typeof this.connection.unstable_resumeSession === "function";
+    if (canClose && canResume) {
+      return "close_resume";
+    }
+    if (
+      Boolean(this.agentCapabilities?.loadSession) &&
+      typeof this.connection.loadSession === "function"
+    ) {
+      return "load";
+    }
+    return null;
+  }
+
+  private async executeAntigravityCursorReset(
+    method: "close_resume" | "load",
+    sessionId: string,
+  ): Promise<SessionStateResponse> {
+    if (method === "close_resume") {
+      await this.runACPRequest(() => this.connection!.unstable_closeSession({ sessionId }));
+      return this.runACPRequest(() =>
+        this.connection!.unstable_resumeSession({
+          sessionId,
+          cwd: this.config.cwd,
+          mcpServers: this.acpMcpServers(),
+        }),
+      );
+    }
+    return this.runACPRequest(() =>
+      this.connection!.loadSession({
+        sessionId,
+        cwd: this.config.cwd,
+        mcpServers: this.acpMcpServers(),
+      }),
+    );
+  }
+
+  private async restoreStateAfterAntigravityCursorReset(
+    stateResponse: SessionStateResponse,
+    saved: {
+      mode: string | null;
+      model: string | null;
+      availableModels: ACPAgentSession["availableModels"];
+      thinking: string | null;
+      featureValues: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    this.applySessionState(stateResponse);
+    if (this.availableModels === null && saved.availableModels !== null) {
+      this.availableModels = saved.availableModels;
+    }
+    if (saved.mode && saved.mode !== this.currentMode) {
+      await this.setModeWithSelection({
+        modeId: saved.mode,
+        selection: this.resolveModeSelection(saved.mode),
+      });
+    }
+    const switchedModel = await this.restoreSavedModelAfterCursorReset(saved.model);
+    await this.restoreSavedThinkingAfterCursorReset(saved.thinking);
+    await this.restoreSavedFeaturesAfterCursorReset(saved.featureValues, switchedModel);
+  }
+
+  private async restoreSavedModelAfterCursorReset(savedModel: string | null): Promise<boolean> {
+    if (!savedModel || savedModel === this.currentModel) {
+      return false;
+    }
+    try {
+      await this.setModelWithSelection({
+        modelId: savedModel,
+        selection: this.resolveModelSelection(savedModel),
+      });
+      return true;
+    } catch (error) {
+      if (!this.isModelSelectionUnavailableError(error)) {
+        throw error;
+      }
+      this.currentModel = savedModel;
+      return false;
+    }
+  }
+
+  private async restoreSavedThinkingAfterCursorReset(savedThinking: string | null): Promise<void> {
+    if (!savedThinking || savedThinking === this.thinkingOptionId) {
+      return;
+    }
+    try {
+      await this.setThinkingOption(savedThinking);
+    } catch {
+      this.thinkingOptionId = savedThinking;
+    }
+  }
+
+  private async restoreSavedFeaturesAfterCursorReset(
+    savedFeatureValues: Record<string, unknown>,
+    switchedModel: boolean,
+  ): Promise<void> {
+    for (const featureOption of this.configFeatureOptions) {
+      if (!Object.prototype.hasOwnProperty.call(savedFeatureValues, featureOption.id)) {
+        continue;
+      }
+      try {
+        await this.setFeature(featureOption.id, savedFeatureValues[featureOption.id]);
+      } catch (error) {
+        if (!this.isStaleFeatureValueError(error, featureOption.id, switchedModel)) {
+          throw error;
+        }
+      }
+    }
+  }
+
   private wrapTimeline(item: AgentTimelineItem): AgentStreamEvent {
     this.lastTimelineItem = item;
     return {
       type: "timeline",
       provider: this.provider,
       item,
-      turnId: this.activeForegroundTurnId ?? undefined,
+      turnId: this.activeForegroundTurnId ?? this.antigravityAutonomous?.activeTurnId ?? undefined,
     };
   }
 
   private pushEvent(event: AgentStreamEvent): void {
+    if (
+      this.syncingAntigravityCursor &&
+      (event.type === "mode_changed" ||
+        event.type === "model_changed" ||
+        event.type === "thinking_option_changed")
+    ) {
+      return;
+    }
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -3881,6 +4194,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.submittedUserMessageTurnId = null;
     }
     this.pushEvent(event);
+    this.antigravityAutonomous?.onForegroundTurnSettled();
   }
 
   private cancelPendingPermissions(
