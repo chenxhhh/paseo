@@ -17,6 +17,7 @@ import {
   type AntigravityTranscriptStep,
 } from "./acp-antigravity-autonomous.js";
 import { AgentManager } from "../agent-manager.js";
+import { respondToAgentPermission } from "../permission-response.js";
 import type {
   AgentClient,
   AgentSession,
@@ -1277,5 +1278,467 @@ describe("Antigravity ACP autonomous turn bridge", () => {
     expect(providerCancelCount).toBe(2);
 
     await createdSession!.close();
+  });
+
+  test("surfaces autonomous ask_question wakeup as a QuestionFormCard permission and resumes agy with structured followUpPrompt on submit", async () => {
+    const sessionId = "b46068ae-414c-43c9-a04e-cdacaaa7ce21";
+    const dispatchedPrompts: string[] = [];
+    let cancelCalls = 0;
+    let closeCalls = 0;
+    let resumeCalls = 0;
+    let sessionRef!: ACPAgentSession;
+
+    class TestAntigravityClient implements AgentClient {
+      readonly provider = "antigravity";
+      readonly capabilities = new ACPAgentClient({
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy", "acp"],
+      }).capabilities;
+
+      async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new ACPAgentSession(config, {
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy.exe", "acp", "--dangerously-skip-permissions"],
+          defaultModes: [],
+          capabilities: this.capabilities,
+          antigravityBrainDir: brainDir,
+          antigravityAutonomousPollMs: 20,
+        });
+        const internals = asInternals<FakeAntigravitySessionInternals>(session);
+        internals.sessionId = sessionId;
+        internals.agentCapabilities = {
+          loadSession: true,
+          sessionCapabilities: { close: {}, resume: {}, load: {}, list: {} },
+        };
+        internals.connection = {
+          signal: new AbortController().signal,
+          cancel: async () => {
+            cancelCalls += 1;
+          },
+          unstable_closeSession: async () => {
+            closeCalls += 1;
+            return {};
+          },
+          unstable_resumeSession: async () => {
+            resumeCalls += 1;
+            return { configOptions: [] };
+          },
+          prompt: async ({ prompt }) => {
+            const text = prompt.map((b) => b.text ?? "").join("");
+            dispatchedPrompts.push(text);
+            if (dispatchedPrompts.length === 1) {
+              await appendTranscriptSteps(brainDir, sessionId, [
+                {
+                  step_index: 0,
+                  source: "USER_EXPLICIT",
+                  type: "USER_INPUT",
+                  status: "DONE",
+                  content: text,
+                },
+                {
+                  step_index: 1,
+                  source: "MODEL",
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  tool_calls: [
+                    {
+                      name: "run_command",
+                      args: {
+                        CommandLine: "pytest tests/unit",
+                        WaitMsBeforeAsync: 5000,
+                        toolSummary: "Run unit tests",
+                      },
+                    },
+                  ],
+                },
+                {
+                  step_index: 2,
+                  source: "MODEL",
+                  type: "GENERIC",
+                  status: "RUNNING",
+                  content: `Created At: 2026-11-12T23:20:45+08:00\nTool is running as a background task with task id: ${sessionId}/task-1`,
+                },
+                {
+                  step_index: 3,
+                  source: "MODEL",
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content:
+                    "正在盘点本地未提交文件并运行 tests/unit 门禁检查，完成后为您汇总并整理。",
+                },
+              ]);
+              await session.sessionUpdate({
+                sessionId,
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: "正在盘点本地未提交文件并运行 tests/unit 门禁检查，完成后为您汇总并整理。",
+                  },
+                },
+              });
+              return { stopReason: "end_turn" };
+            }
+
+            await appendTranscriptSteps(brainDir, sessionId, [
+              {
+                step_index: 6,
+                source: "USER_EXPLICIT",
+                type: "USER_INPUT",
+                status: "DONE",
+                content: text,
+              },
+              {
+                step_index: 7,
+                source: "MODEL",
+                type: "PLANNER_RESPONSE",
+                status: "DONE",
+                content: "已按照您的选择完成拆分为 2 个原子提交并保留本地 PPTX。",
+              },
+            ]);
+            await session.sessionUpdate({
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: {
+                  type: "text",
+                  text: "已按照您的选择完成拆分为 2 个原子提交并保留本地 PPTX。",
+                },
+              },
+            });
+            return { stopReason: "end_turn" };
+          },
+        };
+        sessionRef = session;
+        return session;
+      }
+
+      async resumeSession(): Promise<AgentSession> {
+        throw new Error("not used");
+      }
+
+      async fetchCatalog() {
+        return { models: [], modes: [] };
+      }
+
+      async isAvailable(): Promise<boolean> {
+        return true;
+      }
+    }
+
+    const manager = new AgentManager({
+      clients: { antigravity: new TestAntigravityClient() },
+      logger,
+    });
+
+    const agent = await manager.createAgent({ provider: "antigravity", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    for await (const _event of manager.streamAgent(agent.id, "整理一下本地未提交文件")) {
+      // Initial foreground turn ends while pytest runs in the background
+    }
+
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+
+    // Simulate background pytest finishing and waking agy autonomously, calling ask_question
+    // (using compact stringified questions in transcript.jsonl to mirror live agy behavior)
+    const compactStep5: AntigravityTranscriptStep = {
+      step_index: 5,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "请确认您希望如何提交与处理这些内容：",
+      tool_calls: [
+        {
+          name: "ask_question",
+          args: {
+            questions: JSON.stringify([
+              {
+                is_multi_select: false,
+                options: ["(Recommended) 按职责拆分为 2 个原子提交", "合并为单个提交"],
+                question: "核心代码与审计文档（50 个文件）希望如何提交？",
+              },
+              {
+                is_multi_select: true,
+                options: ["提交 2 份架构 PPTX", "提交 uv.lock"],
+                question: "其余未跟踪文件希望纳入哪些？",
+              },
+            ]),
+          },
+        },
+      ],
+    };
+
+    await appendTranscriptSteps(
+      brainDir,
+      sessionId,
+      [
+        {
+          step_index: 4,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content: `<SYSTEM_MESSAGE>\n[Message] sender=${sessionId}/task-1 content=Task id "${sessionId}/task-1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+        },
+        compactStep5,
+      ],
+      { compactOnly: true },
+    );
+
+    // Wait for QuestionFormCard permission_requested to be surfaced on AgentManager
+    await vi.waitFor(() => {
+      const pending = Array.from(manager.getAgent(agent.id)?.pendingPermissions.values() ?? []);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({
+        provider: "antigravity",
+        name: "ask_question",
+        kind: "question",
+        title: "请确认您希望如何提交与处理这些内容：",
+        input: {
+          questions: [
+            {
+              header: "Q1",
+              question: "核心代码与审计文档（50 个文件）希望如何提交？",
+              multiSelect: false,
+              allowOther: true,
+              options: [
+                { label: "(Recommended) 按职责拆分为 2 个原子提交" },
+                { label: "合并为单个提交" },
+              ],
+            },
+            {
+              header: "Q2",
+              question: "其余未跟踪文件希望纳入哪些？",
+              multiSelect: true,
+              allowOther: true,
+              options: [{ label: "提交 2 份架构 PPTX" }, { label: "提交 uv.lock" }],
+            },
+          ],
+        },
+      });
+    });
+
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    await expect(sessionRef.canStopRuntime()).resolves.toBe(false);
+
+    const [questionPermission] = Array.from(
+      manager.getAgent(agent.id)!.pendingPermissions.values(),
+    );
+
+    // Answer via Paseo's canonical respondToAgentPermission flow
+    await respondToAgentPermission({
+      agentManager: manager,
+      agentId: agent.id,
+      requestId: questionPermission!.id,
+      response: {
+        behavior: "allow",
+        updatedInput: {
+          answers: {
+            Q1: "(Recommended) 按职责拆分为 2 个原子提交",
+            Q2: "提交 uv.lock, 保留本地 PPTX 不提交",
+          },
+        },
+      },
+      logger,
+    });
+
+    // Wait for follow-up turn to finish
+    await vi.waitFor(() => {
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      expect(dispatchedPrompts).toHaveLength(2);
+    });
+
+    expect(cancelCalls).toBe(1);
+    expect(closeCalls).toBe(1);
+    expect(resumeCalls).toBe(1);
+    expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(0);
+    expect(dispatchedPrompts[1]).toBe(
+      [
+        "Answers to your questions:",
+        "",
+        "1. 核心代码与审计文档（50 个文件）希望如何提交？",
+        "(Recommended) 按职责拆分为 2 个原子提交",
+        "",
+        "2. 其余未跟踪文件希望纳入哪些？",
+        "提交 uv.lock, 保留本地 PPTX 不提交",
+      ].join("\n"),
+    );
+
+    const timeline = manager.getTimeline(agent.id);
+    expect(timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "tool_call",
+          callId: "agy-auto-5-0",
+          status: "completed",
+        }),
+        expect.objectContaining({
+          type: "assistant_message",
+          text: "已按照您的选择完成拆分为 2 个原子提交并保留本地 PPTX。",
+        }),
+      ]),
+    );
+
+    await sessionRef.close();
+  });
+
+  test("cleans up autonomous ask_question permission on dismiss or manual foreground preemption and waits for full transcript when tool_calls is truncated", async () => {
+    const sessionId = "c8811223-414c-43c9-a04e-cdacaaa7ce99";
+    let cancelCalls = 0;
+    const events: AgentStreamEvent[] = [];
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 20,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { close: {}, resume: {}, load: {}, list: {} },
+    };
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => {
+        cancelCalls += 1;
+      },
+      unstable_closeSession: async () => ({}),
+      unstable_resumeSession: async () => ({ configOptions: [] }),
+      prompt: async () => ({ stopReason: "end_turn" }),
+    };
+
+    // Baseline step 0
+    await appendTranscriptSteps(
+      brainDir,
+      sessionId,
+      [
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          content: "hi",
+        },
+      ],
+      { compactOnly: true },
+    );
+    const monitor = (
+      session as unknown as {
+        antigravityAutonomous: { onSessionInitialized(): Promise<void>; pollOnce(): Promise<void> };
+      }
+    ).antigravityAutonomous;
+    await monitor.onSessionInitialized();
+
+    // Write compact step 1 with truncated tool_calls BEFORE transcript_full.jsonl exists
+    const logsDir = path.join(brainDir, sessionId, ".system_generated", "logs");
+    await appendFile(
+      path.join(logsDir, "transcript.jsonl"),
+      `${JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Choose one:",
+        truncated_fields: ["tool_calls"],
+        tool_calls: [{ name: "ask_question", args: { questions: '[{"question":"truncated...' } }],
+      })}\n`,
+      "utf8",
+    );
+
+    // First poll waits for transcript_full.jsonl instead of dropping the truncated ask_question
+    await monitor.pollOnce();
+    expect(session.getPendingPermissions()).toHaveLength(0);
+
+    // Flush full untruncated step 1 into transcript_full.jsonl
+    await appendFile(
+      path.join(logsDir, "transcript_full.jsonl"),
+      `${JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Choose one:",
+        tool_calls: [
+          {
+            name: "ask_question",
+            args: {
+              questions: [
+                {
+                  question: "Deploy target?",
+                  options: ["Staging", "Production"],
+                  is_multi_select: false,
+                },
+              ],
+            },
+          },
+        ],
+      })}\n`,
+      "utf8",
+    );
+
+    await monitor.pollOnce();
+    expect(session.getPendingPermissions()).toHaveLength(1);
+    const firstPerm = session.getPendingPermissions()[0]!;
+    expect(firstPerm.kind).toBe("question");
+
+    // Dismiss (deny without interrupt) -> cancels provider session, clears permission, completes turn without followUpPrompt
+    const dismissResult = await session.respondToPermission(firstPerm.id, {
+      behavior: "deny",
+      message: "Skip for now",
+    });
+    expect(dismissResult).toBeUndefined();
+    expect(session.getPendingPermissions()).toHaveLength(0);
+    expect(cancelCalls).toBe(1);
+    expect(countCompletedTurns(events)).toBe(1);
+
+    // Second autonomous ask_question preempted by manual user startTurn() -> clears permission automatically
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Another question:",
+        tool_calls: [
+          {
+            name: "ask_question",
+            args: {
+              questions: [{ question: "Continue?", options: ["Yes", "No"] }],
+            },
+          },
+        ],
+      },
+    ]);
+    await monitor.pollOnce();
+    expect(session.getPendingPermissions()).toHaveLength(1);
+    const secondPermId = session.getPendingPermissions()[0]!.id;
+
+    await session.startTurn("Actually do something else");
+    expect(session.getPendingPermissions()).toHaveLength(0);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "permission_resolved",
+        requestId: secondPermId,
+      }),
+    );
+
+    await session.close();
   });
 });

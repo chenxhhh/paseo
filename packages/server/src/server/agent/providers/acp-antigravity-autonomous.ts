@@ -73,6 +73,24 @@ export interface AntigravityTranscriptStep {
   truncated_fields?: string[];
 }
 
+export interface AutonomousQuestionPermissionParams {
+  turnId: string;
+  toolCallId: string;
+  args: Record<string, unknown>;
+  assistantText?: string;
+}
+
+export type AutonomousQuestionResolutionOutcome =
+  | {
+      status: "completed";
+      answers: Record<string, string | string[]>;
+      summaryText: string;
+    }
+  | {
+      status: "dismissed" | "canceled";
+      message: string;
+    };
+
 export interface AntigravityAutonomousHost {
   readonly provider: string;
   readonly logger: Logger;
@@ -84,6 +102,8 @@ export interface AntigravityAutonomousHost {
   emitEvent(event: AgentStreamEvent): void;
   cancelProviderSession(): Promise<void>;
   resetProviderSessionCursor(): Promise<boolean>;
+  requestAutonomousQuestionPermission?(params: AutonomousQuestionPermissionParams): void;
+  cancelAutonomousQuestionPermission?(toolCallId?: string): void;
 }
 
 export interface AntigravityAutonomousMonitorOptions {
@@ -630,9 +650,11 @@ function buildInitialToolSnapshot(
   if (SEARCH_TOOL_NAMES.has(normalizedName)) {
     return buildSearchToolSnapshot(callId, normalizedName, filePath, args);
   }
+  const defaultTitle =
+    normalizedName === "ask_question" ? "Ask user question" : `Run ${normalizedName}`;
   return {
     toolCallId: callId,
-    title: readStringArg(args, ["toolSummary"]) ?? `Run ${normalizedName}`,
+    title: readStringArg(args, ["toolSummary"]) ?? defaultTitle,
     kind: "other",
     status: "in_progress",
     content: null,
@@ -801,6 +823,7 @@ export class AntigravityAutonomousMonitor {
 
     if (this.activeAutonomousTurnId !== null) {
       const canceledTurnId = this.activeAutonomousTurnId;
+      this.host.cancelAutonomousQuestionPermission?.();
       try {
         await this.host.cancelProviderSession();
       } catch (error) {
@@ -937,6 +960,7 @@ export class AntigravityAutonomousMonitor {
       return false;
     }
     const turnId = this.activeAutonomousTurnId;
+    this.host.cancelAutonomousQuestionPermission?.();
     try {
       await this.host.cancelProviderSession();
     } catch (error) {
@@ -965,6 +989,126 @@ export class AntigravityAutonomousMonitor {
     return true;
   }
 
+  async resolveAutonomousQuestion(
+    toolCallId: string,
+    outcome: AutonomousQuestionResolutionOutcome,
+  ): Promise<void> {
+    const turnId = this.activeAutonomousTurnId;
+    try {
+      await this.host.cancelProviderSession();
+    } catch (error) {
+      this.host.logger.debug(
+        { err: error, turnId, toolCallId },
+        "Antigravity autonomous cancel while resolving ask_question failed",
+      );
+    }
+
+    await this.advanceCursorAfterQuestionCancel();
+    this.emitResolvedQuestionToolSnapshot(toolCallId, outcome, turnId);
+    this.pendingToolCalls = this.pendingToolCalls.filter(
+      (pending) => pending.callId !== toolCallId,
+    );
+
+    if (!turnId || this.activeAutonomousTurnId !== turnId) {
+      return;
+    }
+
+    if (outcome.status === "canceled") {
+      this.synthesizeCanceledAutonomousToolCalls();
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_canceled",
+        provider: this.host.provider,
+        reason: outcome.message,
+        turnId,
+      });
+      return;
+    }
+
+    if (this.pendingToolCalls.length === 0) {
+      const usage = this.currentAutonomousUsage;
+      this.resetActiveAutonomousTurnState();
+      this.host.emitEvent({
+        type: "turn_completed",
+        provider: this.host.provider,
+        usage,
+        turnId,
+      });
+      if (outcome.status === "dismissed" && this.shouldSyncProviderCursorAfterTurn(false)) {
+        await this.syncProviderCursorNow(this.cursorStepIndex);
+      }
+    }
+  }
+
+  private async advanceCursorAfterQuestionCancel(): Promise<void> {
+    const sessionId = this.host.getSessionId();
+    if (!sessionId) {
+      return;
+    }
+    const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+    this.rebuildOpenBackgroundTasks(steps);
+    if (steps.length > 0) {
+      this.cursorStepIndex = Math.max(this.cursorStepIndex, steps[steps.length - 1]!.step_index);
+    }
+  }
+
+  private emitResolvedQuestionToolSnapshot(
+    toolCallId: string,
+    outcome: AutonomousQuestionResolutionOutcome,
+    turnId: string | null,
+  ): void {
+    const existing = this.host.getToolSnapshot(toolCallId);
+    if (!existing) {
+      return;
+    }
+    if (outcome.status === "completed") {
+      const updated: AntigravityACPToolSnapshot = {
+        ...existing,
+        status: "completed",
+        content: outcome.summaryText
+          ? [{ type: "content", content: { type: "text", text: outcome.summaryText } }]
+          : existing.content,
+        rawOutput: {
+          answers: outcome.answers,
+          output: outcome.summaryText || undefined,
+        },
+      };
+      const item = this.host.registerToolSnapshot(updated);
+      this.host.emitEvent({
+        type: "timeline",
+        provider: this.host.provider,
+        ...(turnId ? { turnId } : {}),
+        item,
+      });
+      return;
+    }
+
+    const mapped = this.host.registerToolSnapshot({
+      ...existing,
+      status: "failed",
+      rawOutput: { error: outcome.message },
+    });
+    if (outcome.status === "canceled" && mapped.type === "tool_call") {
+      this.host.emitEvent({
+        type: "timeline",
+        provider: this.host.provider,
+        ...(turnId ? { turnId } : {}),
+        item: {
+          ...mapped,
+          status: "canceled",
+          error: null,
+        },
+      });
+      return;
+    }
+    this.host.emitEvent({
+      type: "timeline",
+      provider: this.host.provider,
+      ...(turnId ? { turnId } : {}),
+      item: mapped,
+    });
+  }
+
   failOnProcessExit(
     code: number | null,
     signal: NodeJS.Signals | null,
@@ -972,6 +1116,7 @@ export class AntigravityAutonomousMonitor {
   ): void {
     this.stopIdleWatch();
     this.clearCatchupGuard();
+    this.host.cancelAutonomousQuestionPermission?.();
     if (!this.activeAutonomousTurnId) {
       return;
     }
@@ -990,6 +1135,7 @@ export class AntigravityAutonomousMonitor {
   dispose(): void {
     this.stopIdleWatch();
     this.clearCatchupGuard();
+    this.host.cancelAutonomousQuestionPermission?.();
     this.resetActiveAutonomousTurnState();
     this.transcriptReader.reset();
   }
@@ -1248,8 +1394,13 @@ export class AntigravityAutonomousMonitor {
     hasFullFile: boolean,
   ): boolean {
     // If compact transcript truncated this step and transcript_full.jsonl exists on disk
-    // but hasn't flushed this line yet, wait briefly before falling back to compact.
-    if (hasFullFile && step.truncated_fields?.length && !fullStepIndices.has(step.step_index)) {
+    // (or tool_calls was truncated and transcript_full.jsonl has not flushed its first line yet),
+    // wait briefly before falling back to compact.
+    const needsFullWait =
+      Boolean(step.truncated_fields?.length) &&
+      !fullStepIndices.has(step.step_index) &&
+      (hasFullFile || Boolean(step.truncated_fields?.includes("tool_calls")));
+    if (needsFullWait) {
       const waited = (this.truncatedWaitCounts.get(step.step_index) ?? 0) + 1;
       if (waited <= MAX_FULL_TRANSCRIPT_WAIT_TICKS) {
         this.truncatedWaitCounts.set(step.step_index, waited);
@@ -1386,7 +1537,7 @@ export class AntigravityAutonomousMonitor {
       });
     }
 
-    this.projectPlannerToolCalls(step, turnId);
+    const questionCalls = this.projectPlannerToolCalls(step, turnId);
 
     if (step.content && step.content.trim().length > 0) {
       this.projectedAssistantTexts.add(step.content.trim());
@@ -1406,6 +1557,15 @@ export class AntigravityAutonomousMonitor {
       return;
     }
 
+    for (const questionCall of questionCalls) {
+      this.host.requestAutonomousQuestionPermission?.({
+        turnId,
+        toolCallId: questionCall.callId,
+        args: questionCall.args,
+        assistantText: step.content,
+      });
+    }
+
     if (!this.awaitingPlannerResponse && this.pendingToolCalls.length === 0) {
       const usage = this.currentAutonomousUsage;
       this.resetActiveAutonomousTurnState();
@@ -1418,12 +1578,16 @@ export class AntigravityAutonomousMonitor {
     }
   }
 
-  private projectPlannerToolCalls(step: AntigravityTranscriptStep, turnId: string): void {
+  private projectPlannerToolCalls(
+    step: AntigravityTranscriptStep,
+    turnId: string,
+  ): PendingAutonomousToolCall[] {
     const toolCalls = step.tool_calls ?? [];
     if (toolCalls.length === 0) {
       this.awaitingPlannerResponse = false;
-      return;
+      return [];
     }
+    const questionCalls: PendingAutonomousToolCall[] = [];
     for (let index = 0; index < toolCalls.length; index += 1) {
       const tc = toolCalls[index]!;
       const callId = tc.id ?? `agy-auto-${step.step_index}-${index}`;
@@ -1433,7 +1597,11 @@ export class AntigravityAutonomousMonitor {
       this.projectedToolTitles.add(snapshot.title);
       this.projectedToolTitles.add(`Run ${name}`);
       const item = this.host.registerToolSnapshot(snapshot);
-      this.pendingToolCalls.push({ callId, name, args });
+      const pendingCall: PendingAutonomousToolCall = { callId, name, args };
+      this.pendingToolCalls.push(pendingCall);
+      if (name === "ask_question") {
+        questionCalls.push(pendingCall);
+      }
       this.host.emitEvent({
         type: "timeline",
         provider: this.host.provider,
@@ -1442,10 +1610,14 @@ export class AntigravityAutonomousMonitor {
       });
     }
     this.awaitingPlannerResponse = true;
+    return questionCalls;
   }
 
   private projectGenericStep(step: AntigravityTranscriptStep, turnId: string): void {
     const pending = this.pendingToolCalls.shift();
+    if (pending?.name === "ask_question") {
+      this.host.cancelAutonomousQuestionPermission?.(pending.callId);
+    }
     const cleanedOutput = stripGenericTimestampHeader(step.content);
     const runningMatch = BACKGROUND_TASK_RUNNING_PATTERN.exec(cleanedOutput);
     if (step.status === "RUNNING" && runningMatch?.[1]) {
@@ -1485,6 +1657,7 @@ export class AntigravityAutonomousMonitor {
 
   private settleAbnormalStepStatus(step: AntigravityTranscriptStep, turnId: string): boolean {
     if (step.status === "CANCELED") {
+      this.host.cancelAutonomousQuestionPermission?.();
       this.synthesizeCanceledAutonomousToolCalls();
       this.resetActiveAutonomousTurnState();
       this.host.emitEvent({
@@ -1497,6 +1670,7 @@ export class AntigravityAutonomousMonitor {
     }
 
     if (step.status === "ERROR" || step.type === "ERROR") {
+      this.host.cancelAutonomousQuestionPermission?.();
       this.synthesizeCanceledAutonomousToolCalls();
       this.resetActiveAutonomousTurnState();
       this.host.emitEvent({

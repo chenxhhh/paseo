@@ -547,3 +547,226 @@ export function buildACPFormElicitationResponse(
     content,
   };
 }
+
+export interface ParsedAutonomousAskQuestion {
+  request: AgentPermissionRequest;
+  fields: MappedElicitationField[];
+}
+
+export interface ResolvedAutonomousQuestionAnswers {
+  answersByHeader: Record<string, string | string[]>;
+  formattedText: string;
+  followUpPrompt: string;
+}
+
+function parseRawAutonomousQuestionList(rawQuestions: unknown): unknown[] {
+  if (Array.isArray(rawQuestions)) {
+    return rawQuestions;
+  }
+  if (typeof rawQuestions === "string") {
+    const trimmed = rawQuestions.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+function parseAutonomousQuestionOptions(rawOptions: unknown): MappedElicitationOption[] {
+  if (!Array.isArray(rawOptions)) {
+    return [];
+  }
+  const rawEntries: Array<{ rawLabel: string; value: string; description?: string }> = [];
+  for (const entry of rawOptions) {
+    if (typeof entry === "string") {
+      const label = readNonEmptyString(entry);
+      if (label) {
+        rawEntries.push({ rawLabel: label, value: label });
+      }
+      continue;
+    }
+    if (!isObjectRecord(entry)) {
+      continue;
+    }
+    const label = readNonEmptyString(entry.label) ?? readNonEmptyString(entry.title);
+    if (!label) {
+      continue;
+    }
+    const value = readNonEmptyString(entry.value) ?? label;
+    const description = readNonEmptyString(entry.description);
+    const mapped: { rawLabel: string; value: string; description?: string } = {
+      rawLabel: label,
+      value,
+    };
+    if (description) {
+      mapped.description = description;
+    }
+    rawEntries.push(mapped);
+  }
+
+  const usedLabels = new Set<string>();
+  return rawEntries.map((entry) => {
+    let label = entry.rawLabel;
+    while (usedLabels.has(label)) {
+      label = `${label} `;
+    }
+    usedLabels.add(label);
+    const option: MappedElicitationOption = {
+      label,
+      value: entry.value,
+    };
+    if (entry.description) {
+      option.description = entry.description;
+    }
+    return option;
+  });
+}
+
+/**
+ * Parses an Antigravity autonomous `ask_question` transcript tool call into a Paseo
+ * `AgentPermissionRequest` (`kind: "question"`) rendered by `<QuestionFormCard>`.
+ */
+export function parseAutonomousAskQuestionToolCall(input: {
+  provider: string;
+  requestId: string;
+  args: Record<string, unknown>;
+  titleFallback?: string;
+}): ParsedAutonomousAskQuestion | null {
+  const rawList = parseRawAutonomousQuestionList(input.args.questions);
+  if (rawList.length === 0) {
+    return null;
+  }
+
+  const fields: MappedElicitationField[] = [];
+  for (const item of rawList) {
+    if (!isObjectRecord(item)) {
+      continue;
+    }
+    const questionText = readNonEmptyString(item.question) ?? readNonEmptyString(item.title);
+    if (!questionText) {
+      continue;
+    }
+    const index = fields.length + 1;
+    const propKey = `q${index}`;
+    const header = `Q${index}`;
+    const multiSelect = item.is_multi_select === true || item.multiSelect === true;
+    const options = parseAutonomousQuestionOptions(item.options);
+    let fieldKind: MappedElicitationFieldKind = "text";
+    if (multiSelect) {
+      fieldKind = "multi_select";
+    } else if (options.length > 0) {
+      fieldKind = "single_select";
+    }
+
+    fields.push({
+      propKey,
+      otherPropKey: `${propKey}_other`,
+      header,
+      question: questionText,
+      fieldKind,
+      options,
+      labelToValue: new Map(options.map((opt) => [opt.label, opt.value])),
+      required: true,
+      allowOther: true,
+      allowEmpty: false,
+    });
+  }
+
+  if (fields.length === 0) {
+    return null;
+  }
+
+  const inputPayload = buildQuestionInputPayload(fields);
+  const title =
+    fields.length === 1
+      ? fields[0]!.question
+      : (readNonEmptyString(input.titleFallback) ?? "The agent requested additional input.");
+
+  const request: AgentPermissionRequest = {
+    id: input.requestId,
+    provider: input.provider,
+    name: "ask_question",
+    kind: "question",
+    title,
+    input: inputPayload,
+    detail: {
+      type: "unknown",
+      input: inputPayload,
+      output: null,
+    },
+    metadata: {
+      rawToolArgs: input.args,
+      autonomous: true,
+    },
+  };
+
+  return { request, fields };
+}
+
+function readAnswerForAutonomousField(
+  rawAnswers: Record<string, unknown>,
+  field: MappedElicitationField,
+  index: number,
+): string {
+  const candidateKeys = [field.header, `Question ${index + 1}`, field.question, field.propKey];
+  for (const key of candidateKeys) {
+    const value = rawAnswers[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * Validates `<QuestionFormCard>` answers for an autonomous Antigravity `ask_question`
+ * tool call and formats the follow-up user prompt that resumes the session.
+ */
+export function buildAutonomousQuestionFollowUp(
+  fields: readonly MappedElicitationField[],
+  response: Extract<AgentPermissionResponse, { behavior: "allow" }>,
+): ResolvedAutonomousQuestionAnswers {
+  const rawAnswers =
+    isObjectRecord(response.updatedInput) && isObjectRecord(response.updatedInput.answers)
+      ? response.updatedInput.answers
+      : {};
+
+  const answersByHeader: Record<string, string | string[]> = {};
+  const summaryBlocks: string[] = [];
+  const promptBlocks: string[] = [];
+
+  fields.forEach((field, index) => {
+    const trimmed = readAnswerForAutonomousField(rawAnswers, field, index);
+    if (!trimmed && field.required) {
+      throw new Error(`Answer ${field.header} before submitting`);
+    }
+
+    if (field.fieldKind === "multi_select") {
+      const { selected, custom } = splitMultiSelectAnswer(
+        trimmed,
+        field.options.map((opt) => opt.label),
+      );
+      const values = custom ? [...selected, custom] : selected;
+      answersByHeader[field.header] = values;
+      const displayValue = values.join(", ");
+      summaryBlocks.push(`${field.question}\n${displayValue}`);
+      promptBlocks.push(`${index + 1}. ${field.question}\n${displayValue}`);
+      return;
+    }
+
+    answersByHeader[field.header] = trimmed;
+    summaryBlocks.push(`${field.question}\n${trimmed}`);
+    promptBlocks.push(`${index + 1}. ${field.question}\n${trimmed}`);
+  });
+
+  return {
+    answersByHeader,
+    formattedText: summaryBlocks.join("\n\n"),
+    followUpPrompt: `Answers to your questions:\n\n${promptBlocks.join("\n\n")}`,
+  };
+}

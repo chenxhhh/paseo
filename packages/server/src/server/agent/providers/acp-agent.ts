@@ -1,7 +1,9 @@
 import { ACPProviderOptionsSchema } from "./acp-options.js";
 import {
   buildACPFormElicitationResponse,
+  buildAutonomousQuestionFollowUp,
   parseACPFormElicitationRequest,
+  parseAutonomousAskQuestionToolCall,
   type ACPElicitationWireResponse,
   type MappedElicitationField,
 } from "./acp-elicitation.js";
@@ -88,6 +90,7 @@ import {
   type AgentPermissionRequest,
   type AgentPermissionRequestKind,
   type AgentPermissionResponse,
+  type AgentPermissionResult,
   type AgentPersistenceHandle,
   type AgentPromptContentBlock,
   type AgentPromptInput,
@@ -766,7 +769,15 @@ interface PendingFormElicitation {
   toolCallId: string | null;
 }
 
-type PendingPermission = PendingToolPermission | PendingFormElicitation;
+interface PendingAutonomousQuestion {
+  kind: "autonomous_question";
+  request: AgentPermissionRequest;
+  fields: MappedElicitationField[];
+  turnId: string;
+  toolCallId: string;
+}
+
+type PendingPermission = PendingToolPermission | PendingFormElicitation | PendingAutonomousQuestion;
 
 interface PendingUserMessage {
   text: string;
@@ -2055,6 +2066,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           }
         },
         resetProviderSessionCursor: () => this.resetAntigravitySessionCursor(),
+        requestAutonomousQuestionPermission: (params) =>
+          this.handleAutonomousQuestionPermissionRequest(params),
+        cancelAutonomousQuestionPermission: (toolCallId) =>
+          this.cancelPendingPermissions(
+            (pending) =>
+              pending.kind === "autonomous_question" &&
+              (toolCallId === undefined || pending.toolCallId === toolCallId),
+          ),
       },
       {
         brainDir,
@@ -2899,10 +2918,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return Array.from(this.pendingPermissions.values(), (entry) => entry.request);
   }
 
-  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
+  async respondToPermission(
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       throw new Error(`No pending permission request with id '${requestId}'`);
+    }
+
+    if (pending.kind === "autonomous_question") {
+      return this.respondToAutonomousQuestion(requestId, pending, response);
     }
 
     if (pending.kind === "elicitation") {
@@ -2954,6 +2980,77 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (response.behavior === "deny" && response.interrupt) {
       await this.cancelActiveACPPrompt();
     }
+  }
+
+  private handleAutonomousQuestionPermissionRequest(params: {
+    turnId: string;
+    toolCallId: string;
+    args: Record<string, unknown>;
+    assistantText?: string;
+  }): void {
+    if (this.closed || this.historyRuntimeReleased) {
+      return;
+    }
+    const requestId = randomUUID();
+    const parsed = parseAutonomousAskQuestionToolCall({
+      provider: this.provider,
+      requestId,
+      args: params.args,
+      titleFallback: params.assistantText,
+    });
+    if (!parsed) {
+      return;
+    }
+    this.pendingPermissions.set(requestId, {
+      kind: "autonomous_question",
+      request: parsed.request,
+      fields: parsed.fields,
+      turnId: params.turnId,
+      toolCallId: params.toolCallId,
+    });
+    this.pushEvent({
+      type: "permission_requested",
+      provider: this.provider,
+      request: parsed.request,
+      turnId: params.turnId,
+    });
+  }
+
+  private async respondToAutonomousQuestion(
+    requestId: string,
+    pending: PendingAutonomousQuestion,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
+    if (response.behavior === "allow") {
+      const resolved = buildAutonomousQuestionFollowUp(pending.fields, response);
+      this.pendingPermissions.delete(requestId);
+      await this.antigravityAutonomous?.resolveAutonomousQuestion(pending.toolCallId, {
+        status: "completed",
+        answers: resolved.answersByHeader,
+        summaryText: resolved.formattedText,
+      });
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId,
+        resolution: response,
+        turnId: pending.turnId,
+      });
+      return { followUpPrompt: resolved.followUpPrompt };
+    }
+
+    this.pendingPermissions.delete(requestId);
+    await this.antigravityAutonomous?.resolveAutonomousQuestion(pending.toolCallId, {
+      status: response.interrupt ? "canceled" : "dismissed",
+      message: response.message ?? "Question dismissed",
+    });
+    this.pushEvent({
+      type: "permission_resolved",
+      provider: this.provider,
+      requestId,
+      resolution: response,
+      turnId: pending.turnId,
+    });
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -4381,7 +4478,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.pendingPermissions.delete(requestId);
       if (pending.kind === "elicitation") {
         pending.resolve({ action: "cancel" });
-      } else {
+      } else if (pending.kind !== "autonomous_question") {
         pending.resolve({ outcome: { outcome: "cancelled" } });
       }
       this.pushEvent({
