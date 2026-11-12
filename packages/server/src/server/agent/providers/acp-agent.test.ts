@@ -68,13 +68,16 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import * as spawnUtils from "../../../utils/spawn.js";
 
 describe("buildACPClientCapabilities", () => {
-  test("enables terminal execution on the host while keeping filesystem operations with the agent by default", () => {
+  test("enables terminal execution and form elicitation on the host while keeping filesystem operations with the agent by default", () => {
     expect(buildACPClientCapabilities()).toEqual({
       fs: {
         readTextFile: false,
         writeTextFile: false,
       },
       terminal: true,
+      elicitation: {
+        form: {},
+      },
     });
   });
 
@@ -95,6 +98,9 @@ describe("buildACPClientCapabilities", () => {
         writeTextFile: false,
       },
       terminal: false,
+      elicitation: {
+        form: {},
+      },
       _meta: { source: "provider" },
     });
   });

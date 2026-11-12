@@ -1,5 +1,11 @@
 import { ACPProviderOptionsSchema } from "./acp-options.js";
 import {
+  buildACPFormElicitationResponse,
+  parseACPFormElicitationRequest,
+  type ACPElicitationWireResponse,
+  type MappedElicitationField,
+} from "./acp-elicitation.js";
+import {
   AntigravityAutonomousMonitor,
   isAntigravityACPSession,
   resolveAntigravityBrainDir,
@@ -12,6 +18,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -22,6 +29,7 @@ import type {
 import {
   ClientSideConnection,
   PROTOCOL_VERSION,
+  RequestError,
   type AgentCapabilities as ACPAgentCapabilities,
   type Error as ACPError,
   type AnyMessage,
@@ -334,14 +342,33 @@ const BASE_ACP_CLIENT_CAPABILITIES: ACPClientCapabilities = {
     writeTextFile: false,
   },
   terminal: true,
+  elicitation: {
+    form: {},
+  },
 };
 
 export type ACPClientCapabilityMeta = Record<string, unknown>;
+
+function resolveACPElicitationCapabilities(
+  override?: ACPClientCapabilities,
+): ACPClientCapabilities["elicitation"] {
+  if (!override || !("elicitation" in override) || override.elicitation === undefined) {
+    return BASE_ACP_CLIENT_CAPABILITIES.elicitation;
+  }
+  if (override.elicitation === null) {
+    return null;
+  }
+  return {
+    ...BASE_ACP_CLIENT_CAPABILITIES.elicitation,
+    ...override.elicitation,
+  };
+}
 
 export function buildACPClientCapabilities(
   meta?: ACPClientCapabilityMeta,
   override?: ACPClientCapabilities,
 ): ACPClientCapabilities {
+  const elicitation = resolveACPElicitationCapabilities(override);
   const capabilities: ACPClientCapabilities = {
     ...BASE_ACP_CLIENT_CAPABILITIES,
     ...override,
@@ -349,6 +376,7 @@ export function buildACPClientCapabilities(
       ...BASE_ACP_CLIENT_CAPABILITIES.fs,
       ...override?.fs,
     },
+    elicitation,
   };
   return meta && Object.keys(meta).length > 0 ? { ...capabilities, _meta: meta } : capabilities;
 }
@@ -717,7 +745,8 @@ export interface ACPToolSnapshot {
   rawOutput?: unknown;
 }
 
-interface PendingPermission {
+interface PendingToolPermission {
+  kind?: "permission";
   request: AgentPermissionRequest;
   options: PermissionOption[];
   resolve: (response: RequestPermissionResponse) => void;
@@ -725,6 +754,19 @@ interface PendingPermission {
   turnId: string | null;
   toolCallId: string;
 }
+
+interface PendingFormElicitation {
+  kind: "elicitation";
+  request: AgentPermissionRequest;
+  fields: MappedElicitationField[];
+  elicitationId?: string;
+  resolve: (response: ACPElicitationWireResponse) => void;
+  reject: (error: Error) => void;
+  turnId: string | null;
+  toolCallId: string | null;
+}
+
+type PendingPermission = PendingToolPermission | PendingFormElicitation;
 
 interface PendingUserMessage {
   text: string;
@@ -1629,6 +1671,12 @@ export class ACPAgentClient implements AgentClient {
       async sessionUpdate(params): Promise<void> {
         await onSessionUpdate?.(params);
       },
+      async extMethod(method: string): Promise<Record<string, unknown>> {
+        if (method === "elicitation/create") {
+          return { action: "cancel" };
+        }
+        throw RequestError.methodNotFound(method);
+      },
       async extNotification(): Promise<void> {},
       async readTextFile(params: ReadTextFileRequest) {
         const content = await fs.readFile(params.path, "utf8");
@@ -2037,10 +2085,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
       this.ensureAntigravityAutonomous(spawned.initialize);
 
+      const newSessionMeta = buildNewSessionSystemPromptMeta(spawned.initialize, this.config);
       const response = await this.runACPRequest(() =>
         this.connection!.newSession({
           cwd: this.config.cwd,
           mcpServers: this.acpMcpServers(),
+          ...(newSessionMeta ? { _meta: newSessionMeta } : {}),
         }),
       );
       this.sessionId = response.sessionId;
@@ -2611,7 +2661,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
-    if (selection.hasAvailableModels && !selection.availableModel) {
+    const compoundConfigMatch =
+      !selection.configChoice && selection.configOption
+        ? resolveCompoundConfigModelChoice(modelId, selection.configOption)
+        : null;
+
+    if (
+      selection.hasAvailableModels &&
+      !selection.availableModel &&
+      !selection.configChoice &&
+      !compoundConfigMatch
+    ) {
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model. Available options: ${this.availableModels
@@ -2646,7 +2706,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (!modelOption) {
       throw new Error(this.modelSelectionUnavailableMessage());
     }
-    if (!selection.configChoice) {
+    if (!selection.configChoice && !compoundConfigMatch) {
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model config option. Available options: ${flattenSelectOptions(
@@ -2658,19 +2718,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
+    const targetModelValue = compoundConfigMatch ? compoundConfigMatch.choice.value : modelId;
     const { connection, sessionId } = this;
     const response = await this.runACPRequest(() =>
       connection.setSessionConfigOption({
         sessionId,
         configId: modelOption.id,
-        value: modelId,
+        value: targetModelValue,
       }),
     );
     this.currentModel = this.applyConfigOptionResponse({
       response,
       configId: modelOption.id,
       category: "model",
-      requestedValue: modelId,
+      requestedValue: targetModelValue,
       label: "model",
     });
     this.pushEvent({
@@ -2678,6 +2739,23 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       provider: this.provider,
       runtimeInfo: this.runtimeInfo(),
     });
+    if (compoundConfigMatch) {
+      await this.applyCompoundModelEffort(compoundConfigMatch.effort);
+    }
+  }
+
+  private async applyCompoundModelEffort(effort: string): Promise<void> {
+    const thoughtOption = findSelectConfigOption({
+      configOptions: this.configOptions,
+      category: "thought_level",
+    });
+    if (
+      thoughtOption &&
+      findSelectConfigChoice({ option: thoughtOption, value: effort }) &&
+      this.thinkingOptionId !== effort
+    ) {
+      await this.setThinkingOption(effort);
+    }
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
@@ -2825,6 +2903,25 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       throw new Error(`No pending permission request with id '${requestId}'`);
+    }
+
+    if (pending.kind === "elicitation") {
+      const elicitationResponse = buildACPFormElicitationResponse(pending.fields, response);
+      this.pendingPermissions.delete(requestId);
+      pending.resolve(elicitationResponse);
+
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId,
+        resolution: response,
+        turnId: pending.turnId ?? undefined,
+      });
+
+      if (response.behavior === "deny" && response.interrupt) {
+        await this.cancelActiveACPPrompt();
+      }
+      return;
     }
 
     const selectedOption = selectPermissionOption(pending.options, response);
@@ -3020,7 +3117,18 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     this.antigravityAutonomous?.onLiveProviderInteraction();
+    // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
+    const requestId = randomUUID();
+    let toolSnapshot =
+      this.toolCalls.get(params.toolCall.toolCallId) ??
+      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
+    if (this.toolSnapshotTransformer) {
+      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
+    }
+    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
+
     const canAutoAccept =
+      request.kind !== "question" &&
       this.capabilities.supportsAutoAccept !== false &&
       isACPAutoAcceptEnabled(this.config) &&
       !isACPChooserRequest(params.options);
@@ -3036,16 +3144,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         };
       }
     }
-
-    // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
-    const requestId = randomUUID();
-    let toolSnapshot =
-      this.toolCalls.get(params.toolCall.toolCallId) ??
-      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
-    if (this.toolSnapshotTransformer) {
-      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
-    }
-    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const activeTurnId =
       this.activeForegroundTurnId ?? this.antigravityAutonomous?.activeTurnId ?? null;
@@ -3141,6 +3239,76 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
   }
 
+  async extMethod(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    this.logger.trace(
+      {
+        agentId: this.agentId,
+        provider: this.provider,
+        sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+        method,
+        rawEvent: params,
+      },
+      "provider.acp.extension_request",
+    );
+
+    if (method === "elicitation/create") {
+      const response = await this.handleElicitationCreate(params);
+      return response as unknown as Record<string, unknown>;
+    }
+
+    throw RequestError.methodNotFound(method);
+  }
+
+  private async handleElicitationCreate(
+    params: Record<string, unknown>,
+  ): Promise<ACPElicitationWireResponse> {
+    this.antigravityAutonomous?.onLiveProviderInteraction();
+    if (this.closed || this.historyRuntimeReleased) {
+      return { action: "cancel" };
+    }
+
+    const requestId = randomUUID();
+    const parsed = parseACPFormElicitationRequest({
+      provider: this.provider,
+      requestId,
+      params,
+    });
+    if (parsed.kind === "decline") {
+      return parsed.response;
+    }
+
+    const { elicitation } = parsed;
+    if (this.sessionId !== null && elicitation.sessionId !== this.sessionId) {
+      return { action: "cancel" };
+    }
+
+    const activeTurnId =
+      this.activeForegroundTurnId ?? this.antigravityAutonomous?.activeTurnId ?? null;
+    const promise = new Promise<ACPElicitationWireResponse>((resolve, reject) => {
+      this.pendingPermissions.set(requestId, {
+        kind: "elicitation",
+        request: elicitation.request,
+        fields: elicitation.fields,
+        ...(elicitation.elicitationId ? { elicitationId: elicitation.elicitationId } : {}),
+        resolve,
+        reject,
+        turnId: activeTurnId,
+        toolCallId: null,
+      });
+    });
+
+    this.pushEvent({
+      type: "permission_requested",
+      provider: this.provider,
+      request: elicitation.request,
+      turnId: activeTurnId ?? undefined,
+    });
+    return promise;
+  }
+
   async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
     this.logger.trace(
       {
@@ -3152,6 +3320,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       },
       "provider.acp.extension_notification",
     );
+
+    if (method === "elicitation/complete" && typeof params.elicitationId === "string") {
+      const completedId = params.elicitationId;
+      this.cancelPendingPermissions(
+        (pending) => pending.kind === "elicitation" && pending.elicitationId === completedId,
+      );
+      return;
+    }
 
     const parsedCommands = this.extensionCommandsParser?.(method, params);
     if (parsedCommands) {
@@ -4203,7 +4379,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     for (const [requestId, pending] of this.pendingPermissions) {
       if (!matches(pending)) continue;
       this.pendingPermissions.delete(requestId);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
+      if (pending.kind === "elicitation") {
+        pending.resolve({ action: "cancel" });
+      } else {
+        pending.resolve({ outcome: { outcome: "cancelled" } });
+      }
       this.pushEvent({
         type: "permission_resolved",
         provider: this.provider,
@@ -4523,13 +4703,20 @@ function mergeToolSnapshot(
   update: ToolCall | ToolCallUpdate,
   previous?: ACPToolSnapshot,
 ): ACPToolSnapshot {
+  const mergedLocations = coalesceDefined(update.locations, previous?.locations, null);
   return {
     toolCallId,
     title: update.title ?? previous?.title ?? toolCallId,
     kind: update.kind ?? previous?.kind ?? null,
     status: update.status ?? previous?.status ?? null,
     content: coalesceDefined(update.content, previous?.content, null),
-    locations: coalesceDefined(update.locations, previous?.locations, null),
+    locations: mergedLocations
+      ? mergedLocations.map((location) =>
+          Object.assign({}, location, {
+            path: normalizeACPFilePath(location.path) ?? location.path,
+          }),
+        )
+      : null,
     rawInput: update.rawInput !== undefined ? update.rawInput : previous?.rawInput,
     rawOutput: update.rawOutput !== undefined ? update.rawOutput : previous?.rawOutput,
   };
@@ -4554,7 +4741,7 @@ function mapToolSnapshotToTimeline(
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
-    name: snapshot.kind ?? snapshot.title,
+    name: resolveACPToolName(snapshot),
     detail,
     metadata: {
       kind: snapshot.kind ?? undefined,
@@ -4654,7 +4841,10 @@ function buildReadToolDetail(context: MapToolDetailContext): ToolCallDetail {
   const { snapshot, firstLocation, textContent, rawInput, rawOutput } = context;
   return {
     type: "read",
-    filePath: firstLocation ?? readString(rawInput, ["path", "filePath", "file"]) ?? snapshot.title,
+    filePath:
+      firstLocation ??
+      normalizeACPFilePath(readString(rawInput, ["path", "filePath", "file"])) ??
+      snapshot.title,
     content: textContent ?? readString(rawOutput, ["content", "text"]),
     offset: readNumber(rawInput, ["offset", "line"]),
     limit: readNumber(rawInput, ["limit"]),
@@ -4665,7 +4855,10 @@ function buildEditToolDetail(context: MapToolDetailContext): ToolCallDetail {
   const { snapshot, firstLocation, textContent, diffContent, rawInput } = context;
   return {
     type: "edit",
-    filePath: firstLocation ?? readString(rawInput, ["path", "filePath", "file"]) ?? snapshot.title,
+    filePath:
+      firstLocation ??
+      normalizeACPFilePath(readString(rawInput, ["path", "filePath", "file"])) ??
+      snapshot.title,
     oldString: diffContent?.oldText ?? readString(rawInput, ["oldText", "oldString"]),
     newString:
       snapshot.kind === "delete"
@@ -4803,7 +4996,7 @@ function mapPermissionRequest(
   return {
     id: requestId,
     provider,
-    name: snapshot.kind ?? snapshot.title,
+    name: resolveACPToolName(snapshot),
     kind,
     title: params.toolCall.title ?? snapshot.title,
     detail: chooserText
@@ -4956,6 +5149,101 @@ function coerceSessionConfigMetadata(
     return {};
   }
   return metadata as Partial<AgentSessionConfig>;
+}
+
+const KNOWN_COMPOUND_EFFORT_SUFFIXES = new Set(["off", "low", "medium", "high", "xhigh", "max"]);
+const ACP_RUN_TOOL_TITLE_REGEX = /^Run\s+([A-Za-z0-9_.:/-]+)$/i;
+const AGY_PASEO_MCP_TOOL_REGEX = /^mcp_paseo_([A-Za-z0-9_]+)$/i;
+const WINDOWS_URL_PATH_DRIVE_REGEX = /^\/([A-Za-z]:[\\/].*)$/;
+
+function resolveCompoundConfigModelChoice(
+  modelId: string,
+  modelOption: SelectConfigOption,
+): { choice: SelectConfigChoice; effort: string } | null {
+  const candidates = flattenSelectOptions(modelOption.options)
+    .filter((choice) => choice.value.length > 0 && modelId.startsWith(`${choice.value}-`))
+    .sort((left, right) => right.value.length - left.value.length);
+
+  for (const choice of candidates) {
+    const effort = modelId.slice(choice.value.length + 1);
+    if (KNOWN_COMPOUND_EFFORT_SUFFIXES.has(effort)) {
+      return { choice, effort };
+    }
+  }
+  return null;
+}
+
+function supportsAntigravitySystemPromptAppend(
+  initialize: InitializeResponse | null | undefined,
+): boolean {
+  const rootMeta = readRecord(initialize?._meta);
+  const capabilitiesMeta = readRecord(initialize?.agentCapabilities?._meta);
+  for (const meta of [rootMeta, capabilitiesMeta]) {
+    const antigravity = readRecord(meta?.antigravity);
+    const systemPrompt = readRecord(antigravity?.systemPrompt);
+    if (systemPrompt?.append === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildNewSessionSystemPromptMeta(
+  initialize: InitializeResponse | null | undefined,
+  config: AgentSessionConfig,
+): Record<string, unknown> | null {
+  if (!supportsAntigravitySystemPromptAppend(initialize)) {
+    return null;
+  }
+  const appended = [config.systemPrompt, config.daemonAppendSystemPrompt]
+    .map((part) => part?.trim())
+    .filter((part): part is string => Boolean(part))
+    .join("\n\n");
+  if (!appended) {
+    return null;
+  }
+  return {
+    antigravity: {
+      systemPrompt: {
+        append: appended,
+      },
+    },
+  };
+}
+
+export function normalizeACPFilePath(rawPath: string | undefined): string | undefined {
+  if (!rawPath) {
+    return undefined;
+  }
+  let normalized = rawPath;
+  if (normalized.startsWith("file://")) {
+    try {
+      normalized = fileURLToPath(normalized);
+    } catch {
+      // Keep original string when the file URI is malformed.
+    }
+  }
+  const driveMatch = WINDOWS_URL_PATH_DRIVE_REGEX.exec(normalized);
+  if (driveMatch) {
+    return driveMatch[1];
+  }
+  return normalized;
+}
+
+export function resolveACPToolName(
+  snapshot: Pick<ACPToolSnapshot, "kind" | "title" | "toolCallId">,
+): string {
+  if (snapshot.kind && snapshot.kind !== "other") {
+    return snapshot.kind;
+  }
+  const trimmedTitle = snapshot.title.trim();
+  const runMatch = ACP_RUN_TOOL_TITLE_REGEX.exec(trimmedTitle);
+  const rawName = runMatch ? runMatch[1] : trimmedTitle || snapshot.kind || snapshot.toolCallId;
+  const paseoMcpMatch = AGY_PASEO_MCP_TOOL_REGEX.exec(rawName);
+  if (paseoMcpMatch) {
+    return `mcp__paseo__${paseoMcpMatch[1]}`;
+  }
+  return rawName;
 }
 
 async function terminateChildProcess(
