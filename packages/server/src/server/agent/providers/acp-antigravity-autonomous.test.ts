@@ -2458,4 +2458,828 @@ describe("Antigravity ACP autonomous turn bridge", () => {
 
     await session.close();
   });
+
+  test("suppresses >650ms multi-step stale replay (agy acp tool titles, POSIX paths, pre-sync background task completion, and SYSTEM ERROR_MESSAGE notices) before streaming live reply in the same prompt call (6e278a62 regression)", async () => {
+    const sessionId = "6e278a62-4b66-4cda-a7ba-b3e2eb02f3be";
+    const events: AgentStreamEvent[] = [];
+    let promptCalls = 0;
+    let closeCalls = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const buildCmd = "Set-Location C:\\Users\\dev\\worktree; python -m playtest build --json";
+    const sweepCmd =
+      'Set-Location C:\\Users\\dev\\worktree; python -m playtest sweep play --games "安慕希,山谷小镇" --budget 75';
+    const inspectCmd = "Set-Location C:\\Users\\dev\\worktree; python inspect_gate_c.py";
+    const staleApiError =
+      'API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": unexpected EOF';
+    const liveApiError =
+      'API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": connection reset by peer';
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { close: {}, resume: {}, load: {}, list: {} },
+    };
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      unstable_closeSession: async () => {
+        closeCalls += 1;
+        return {};
+      },
+      unstable_resumeSession: async () => ({}),
+      prompt: async ({ prompt }) => {
+        promptCalls += 1;
+        const text = prompt.map((b) => b.text ?? "").join("");
+
+        if (promptCalls === 1) {
+          // Foreground Turn 1 starts background task-1002 (call_fg_1002) and finishes while task-1002 is still RUNNING
+          await appendTranscriptSteps(brainDir, sessionId, [
+            {
+              step_index: 0,
+              source: "USER_EXPLICIT",
+              type: "USER_INPUT",
+              status: "DONE",
+              content: text,
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              // Real transcript.jsonl omits tc.id!
+              tool_calls: [
+                {
+                  name: "run_command",
+                  args: {
+                    CommandLine: buildCmd,
+                    WaitMsBeforeAsync: 5000,
+                    toolSummary: "Run Gate C build",
+                  },
+                },
+              ],
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "RUNNING",
+              content: `Tool is running as a background task with task id: ${sessionId}/task-1002`,
+            },
+            {
+              step_index: 3,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "已启动全量构建校验（task-1002）。",
+            },
+          ]);
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_fg_1002",
+              title: buildCmd,
+              kind: "execute",
+              status: "in_progress",
+              rawInput: { command: buildCmd },
+            },
+          });
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "fg-msg-1",
+              content: { type: "text", text: "已启动全量构建校验（task-1002）。" },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        // Foreground Turn 2 ("进度如何了") while task-1470 is STILL running:
+        // agy acp replays ALL unsynced autonomous steps across >650ms (exceeding the old 600ms
+        // hard timeout!) using agy acp's fresh call_... IDs and raw title/POSIX path formats,
+        // pauses briefly while the model thinks, and then streams live step [13..15] in the SAME prompt()!
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_replay_sweep_1470",
+            title: sweepCmd,
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { command: sweepCmd },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_fg_1002",
+            title: buildCmd,
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: buildCmd },
+            rawOutput: { output: "6 failed", exitCode: 1 },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: {
+              type: "text",
+              text: "Examining the output of task-1002 reveals 6 unresolved script refs.",
+            },
+          },
+        });
+        // Real agy acp read_file replay: title = "File /C:/...", POSIX forward-slash location!
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_replay_read_1",
+            title: "File /C:/Users/dev/worktree/playtest/catalog/build.py",
+            kind: "read",
+            status: "completed",
+            locations: [{ path: "C:/Users/dev/worktree/playtest/catalog/build.py" }],
+          },
+        });
+        // Real agy acp run_command replay: title = raw CommandLine (NOT toolSummary)!
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_replay_exec_1",
+            title: inspectCmd,
+            kind: "execute",
+            status: "completed",
+            rawInput: { command: inspectCmd },
+          },
+        });
+        // Real agy acp edit_file + manage_task replay
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_replay_edit_1",
+            title: "File /C:/Users/dev/worktree/playtest/catalog/build.py",
+            kind: "edit",
+            status: "completed",
+            locations: [{ path: "C:/Users/dev/worktree/playtest/catalog/build.py" }],
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_replay_manage_1",
+            title: "Run manage_task",
+            kind: "other",
+            status: "completed",
+            rawInput: { Action: "status", TaskId: `${sessionId}/task-1002` },
+          },
+        });
+
+        // Stretch the stale replay past 650ms (> old 600ms hard deadline) with SYSTEM ERROR_MESSAGE
+        // notice and final autonomous interim message!
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "stale-err-msg",
+            content: { type: "text", text: `\n⚠ ${staleApiError}\n` },
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "stale-auto-msg-1",
+            content: {
+              type: "text",
+              text: "正在运行 build.py 边界修复与 mechanism lint 单测，等待结果后继续。",
+            },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "stale-auto-msg-2",
+            content: {
+              type: "text",
+              text: "Gate D 12 款代表游戏已完成编译校验，现已启动 planner-v4 实测（task-1470）。",
+            },
+          },
+        });
+
+        // Simulate LLM thinking gap after the >700ms stale replay burst before live execution starts
+        await new Promise((resolve) => setTimeout(resolve, 140));
+
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 14,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 15,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Checking live progress of task-1470.",
+            tool_calls: [
+              {
+                name: "manage_task",
+                args: { Action: "status", TaskId: `${sessionId}/task-1470` },
+              },
+            ],
+          },
+          {
+            step_index: 16,
+            source: "MODEL",
+            type: "GENERIC",
+            status: "DONE",
+            content: "Status: RUNNING (10/12 completed)",
+          },
+          {
+            step_index: 17,
+            source: "SYSTEM",
+            type: "ERROR_MESSAGE",
+            status: "DONE",
+            error: liveApiError,
+            content: `Error: ${liveApiError}`,
+          },
+          {
+            step_index: 18,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "当前 Gate D 实测（task-1470）已完成 10/12 款游戏，剩余 2 款正在收尾。",
+          },
+        ]);
+
+        // Live Turn 2 notifications in the SAME prompt() call!
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Checking live progress of task-1470." },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_live_manage_1470",
+            title: "Run manage_task",
+            kind: "other",
+            status: "completed",
+            rawInput: { Action: "status", TaskId: `${sessionId}/task-1470` },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "live-err-msg",
+            content: { type: "text", text: `\n⚠ ${liveApiError}\n` },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "live-reply-16",
+            content: {
+              type: "text",
+              text: "当前 Gate D 实测（task-1470）已完成 10/12 款游戏，剩余 2 款正在收尾。",
+            },
+          },
+        });
+
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    // 1. Run Foreground Turn 1
+    await session.startTurn("开始修复并跑全流程");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+
+    // 2. Autonomous wakeup: task-1002 finishes -> read/exec/edit/manage_task + SYSTEM ERROR_MESSAGE + launches task-1470 (STILL RUNNING!)
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 4,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-1002" finished with result:\nCommand exited with code 1.\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 5,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        thinking: "Examining the output of task-1002 reveals 6 unresolved script refs.",
+        tool_calls: [
+          {
+            name: "read_file",
+            args: {
+              Path: "C:\\Users\\dev\\worktree\\playtest\\catalog\\build.py",
+              StartLine: 1,
+              EndLine: 620,
+            },
+          },
+          {
+            name: "run_command",
+            args: {
+              CommandLine: inspectCmd,
+              WaitMsBeforeAsync: 5000,
+              toolSummary: "Inspect Gate C build results",
+            },
+          },
+          {
+            name: "edit_file",
+            args: {
+              Path: "C:\\Users\\dev\\worktree\\playtest\\catalog\\build.py",
+              Target: "old",
+              Replacement: "new",
+            },
+          },
+          {
+            name: "manage_task",
+            args: {
+              Action: "status",
+              TaskId: `${sessionId}/task-1002`,
+            },
+          },
+        ],
+      },
+      { step_index: 6, source: "MODEL", type: "GENERIC", status: "DONE", content: "lines 1..620" },
+      { step_index: 7, source: "MODEL", type: "GENERIC", status: "DONE", content: "6 failed" },
+      { step_index: 8, source: "MODEL", type: "GENERIC", status: "DONE", content: "Edited" },
+      { step_index: 9, source: "MODEL", type: "GENERIC", status: "DONE", content: "DONE" },
+      {
+        step_index: 10,
+        source: "SYSTEM",
+        type: "ERROR_MESSAGE",
+        status: "DONE",
+        error: staleApiError,
+        content: `Error: ${staleApiError}`,
+      },
+      {
+        step_index: 11,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "正在运行 build.py 边界修复与 mechanism lint 单测，等待结果后继续。",
+        tool_calls: [
+          {
+            name: "run_command",
+            args: {
+              CommandLine: sweepCmd,
+              WaitMsBeforeAsync: 5000,
+              toolSummary: "Launch Gate D 12-game sweep",
+            },
+          },
+        ],
+      },
+      {
+        step_index: 12,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "RUNNING",
+        content: `Tool is running as a background task with task id: ${sessionId}/task-1470`,
+      },
+      {
+        step_index: 13,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Gate D 12 款代表游戏已完成编译校验，现已启动 planner-v4 实测（task-1470）。",
+      },
+    ]);
+
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(2);
+    });
+
+    const eventsBeforeTurn2 = events.length;
+
+    // 3. User sends "进度如何了" while task-1470 is STILL running -> Layer 2 must suppress 100% of stale replay!
+    await session.startTurn("进度如何了");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(3);
+    });
+
+    expect(closeCalls).toBe(0);
+    expect(promptCalls).toBe(2);
+
+    const turn2TimelineItems = events
+      .slice(eventsBeforeTurn2)
+      .flatMap((e) => (e.type === "timeline" ? [e.item] : []));
+
+    // Turn 2 timeline MUST contain ONLY: user_message + live reasoning + live manage_task(1470) + live API error + live reply!
+    expect(turn2TimelineItems.map((it) => it.type)).toEqual([
+      "user_message",
+      "reasoning",
+      "tool_call",
+      "assistant_message",
+      "assistant_message",
+    ]);
+    expect(turn2TimelineItems[0]).toMatchObject({ type: "user_message", text: "进度如何了" });
+    expect(turn2TimelineItems[1]).toMatchObject({
+      type: "reasoning",
+      text: "Checking live progress of task-1470.",
+    });
+    expect(turn2TimelineItems[2]).toMatchObject({
+      type: "tool_call",
+      callId: "call_live_manage_1470",
+      name: "manage_task",
+    });
+    expect(turn2TimelineItems[3]).toMatchObject({
+      type: "assistant_message",
+      messageId: "live-err-msg",
+      text: `\n⚠ ${liveApiError}\n`,
+    });
+    expect(turn2TimelineItems[4]).toMatchObject({
+      type: "assistant_message",
+      messageId: "live-reply-16",
+      text: "当前 Gate D 实测（task-1470）已完成 10/12 款游戏，剩余 2 款正在收尾。",
+    });
+
+    await session.close();
+  });
+
+  test("keeps catchup guard armed across >700ms pure stale replay and still auto-redispatches swallowed prompt on premature end_turn", async () => {
+    const sessionId = "slow-stale-redispatch-session";
+    const events: AgentStreamEvent[] = [];
+    let promptCalls = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      prompt: async ({ prompt }) => {
+        promptCalls += 1;
+        const text = prompt.map((b) => b.text ?? "").join("");
+        if (promptCalls === 1) {
+          await appendTranscriptSteps(brainDir, sessionId, [
+            {
+              step_index: 0,
+              source: "USER_EXPLICIT",
+              type: "USER_INPUT",
+              status: "DONE",
+              content: text,
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "RUNNING",
+              content: `Tool is running as a background task with task id: ${sessionId}/task-daemon`,
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "守护任务已启动。",
+            },
+          ]);
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-1",
+              content: { type: "text", text: "守护任务已启动。" },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        if (promptCalls === 2) {
+          // Slow (>700ms) stale replay followed by premature end_turn without running the model!
+          await appendTranscriptSteps(brainDir, sessionId, [
+            {
+              step_index: 5,
+              source: "USER_EXPLICIT",
+              type: "USER_INPUT",
+              status: "DONE",
+              content: text,
+            },
+          ]);
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "Autonomous batch check done." },
+            },
+          });
+          await new Promise((resolve) => setTimeout(resolve, 720));
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "stale-slow-msg",
+              content: { type: "text", text: "自动巡检完成。" },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        // promptCalls === 3: auto-redispatched live execution!
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 6,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 7,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "收到查询：慢速重放已被完整拦截并自动重发成功。",
+          },
+        ]);
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "live-redispatch-msg",
+            content: { type: "text", text: "收到查询：慢速重放已被完整拦截并自动重发成功。" },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    await session.startTurn("启动");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 3,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-check" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        thinking: "Autonomous batch check done.",
+        content: "自动巡检完成。",
+      },
+    ]);
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(2);
+    });
+
+    await session.startTurn("现在呢");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(3);
+    });
+
+    expect(promptCalls).toBe(3);
+    const assistantTexts = events.flatMap((e) =>
+      e.type === "timeline" && e.item.type === "assistant_message" ? [e.item.text] : [],
+    );
+    expect(assistantTexts).toEqual([
+      "守护任务已启动。",
+      "自动巡检完成。",
+      "收到查询：慢速重放已被完整拦截并自动重发成功。",
+    ]);
+
+    await session.close();
+  });
+
+  test("protects pending invoke_subagent wakeups from runtime reaping and closeSession resets until subagent SYSTEM_MESSAGE or global stop notice arrives", async () => {
+    const sessionId = "subagent-wakeup-protection-session";
+    const subagentId = "af83f18e-eed5-4694-883b-62f15aecb392";
+    const events: AgentStreamEvent[] = [];
+    let closeCalls = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { close: {}, resume: {}, load: {}, list: {} },
+    };
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      unstable_closeSession: async () => {
+        closeCalls += 1;
+        return {};
+      },
+      unstable_resumeSession: async () => ({}),
+      prompt: async ({ prompt }) => {
+        const text = prompt.map((b) => b.text ?? "").join("");
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "invoke_subagent",
+                args: { TypeName: "self", Role: "Author", Prompt: "Write module docs" },
+              },
+            ],
+          },
+          {
+            step_index: 2,
+            source: "MODEL",
+            type: "GENERIC",
+            status: "DONE",
+            content: `Created At: 2026-11-10T18:56:15+08:00\nCompleted At: 2026-11-10T18:56:25+08:00\nCreated the following subagent:\n{\n  "conversationId":  "${subagentId}",\n  "logAbsoluteUri":  "file:///tmp/${subagentId}"\n}`,
+          },
+          {
+            step_index: 3,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "已派发子 Agent 编写文档，等待回调。",
+          },
+        ]);
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "sub-fg-1",
+            content: { type: "text", text: "已派发子 Agent 编写文档，等待回调。" },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    await session.startTurn("派发子 Agent");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+
+    // Subagent is running asynchronously -> runtime MUST NOT stop!
+    await expect(session.canStopRuntime()).resolves.toBe(false);
+
+    // Unrelated background task finishes while subagent is STILL running -> closeSession MUST NOT fire yet!
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 4,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-other" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 5,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "辅助检查通过，继续等待子 Agent。",
+      },
+    ]);
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(2);
+    });
+    expect(closeCalls).toBe(0);
+    await expect(session.canStopRuntime()).resolves.toBe(false);
+
+    // Subagent finishes and sends SYSTEM_MESSAGE with sender=<subagentId> -> open tasks becomes empty -> closeSession fires!
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 6,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-10T11:01:57Z sender=${subagentId} priority=MESSAGE_PRIORITY_HIGH content=已完成全部模块文档。\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 7,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "子 Agent 已完成全部模块文档。",
+      },
+    ]);
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(3);
+      expect(closeCalls).toBe(1);
+    });
+    await expect(session.canStopRuntime()).resolves.toBe(true);
+
+    // Also verify "[Notice] All your subagents and background tasks have been stopped" clears orphaned tasks
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 8,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "RUNNING",
+        content: `Tool is running as a background task with task id: ${sessionId}/task-orphan`,
+      },
+    ]);
+    await expect(session.canStopRuntime()).resolves.toBe(false);
+
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 9,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 10,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "已感知重启通知。",
+      },
+    ]);
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(4);
+      expect(closeCalls).toBe(2);
+    });
+    await expect(session.canStopRuntime()).resolves.toBe(true);
+
+    await session.close();
+  });
 });

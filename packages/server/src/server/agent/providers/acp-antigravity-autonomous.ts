@@ -20,7 +20,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 350;
-const CATCHUP_LIVE_CONFIRM_MS = 600;
+const CATCHUP_SETTLE_QUIET_MS = 80;
+const CATCHUP_MAX_LIVE_HOLD_MS = 600;
 const MAX_FULL_TRANSCRIPT_WAIT_TICKS = 2;
 
 const ANTIGRAVITY_BINARY_PATTERN = /^(?:agy|antigravity(?:-cli)?)(?:\.(?:exe|cmd|bat))?$/i;
@@ -29,6 +30,11 @@ const BACKGROUND_TASK_RUNNING_PATTERN =
 const SYSTEM_MESSAGE_TASK_DONE_PATTERN =
   /Task id "([^"]+)" (?:finished with result:|was killed|stopped|failed)/;
 const SYSTEM_MESSAGE_SENDER_TASK_PATTERN = /\bsender=([^\s]+\/task-\d+)\b/;
+const CREATED_SUBAGENT_ID_PATTERN =
+  /Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([^"]+)"/;
+const SYSTEM_MESSAGE_SENDER_ID_PATTERN = /\bsender=([^\s]+)\b/;
+const ALL_BACKGROUND_STOPPED_PATTERN =
+  /\[Notice\]\s*All your subagents and background tasks have been stopped/i;
 const COMMAND_EXIT_CODE_PATTERN = /Command exited with code (-?\d+)\./;
 const GENERIC_TIMESTAMP_HEADER_PATTERN =
   /^(?:Created At: [^\r\n]+\r?\n|Completed At: [^\r\n]+\r?\n)+/;
@@ -711,24 +717,203 @@ function normalizeDedupeText(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }
 
+function stripLeadingWarningPrefix(text: string): string {
+  return normalizeDedupeText(text)
+    .replace(/^(?:⚠\uFE0F?\s*)+/u, "")
+    .trim();
+}
+
+function normalizeFilePathKey(filePath: string | undefined): string {
+  if (!filePath) return "";
+  let normalized = filePath
+    .trim()
+    .replace(/^(?:Read|Write|Edit|File)\s+/i, "")
+    .trim()
+    .replace(/\\/g, "/");
+  if (/^\/[a-zA-Z]:\//.test(normalized)) {
+    normalized = normalized.slice(1);
+  }
+  if (/^[a-zA-Z]:\//.test(normalized)) {
+    normalized = `${normalized[0]!.toLowerCase()}${normalized.slice(1)}`;
+  }
+  return normalized;
+}
+
+function normalizeMcpToolName(name: string): string {
+  return name.trim().replace(/^mcp__([^_]+)__/, "mcp_$1_");
+}
+
+function canonicalizeJsonValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "null";
+  }
+  if (typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalizeJsonValue(entry)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const sortedKeys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${sortedKeys.map((key) => `${JSON.stringify(key)}:${canonicalizeJsonValue(record[key])}`).join(",")}}`;
+}
+
+function buildTranscriptToolCallSignatures(tc: AntigravityTranscriptToolCall): string[] {
+  const signatures: string[] = [];
+  if (typeof tc.id === "string" && tc.id.length > 0) {
+    signatures.push(`id:${tc.id}`);
+  }
+  const name = (tc.name ?? "tool").trim() || "tool";
+  const args = isRecord(tc.args) ? tc.args : {};
+  const summary = readStringArg(args, ["toolSummary"]);
+  if (summary) {
+    signatures.push(`summary:${normalizeDedupeText(summary)}`);
+  }
+
+  if (name === "run_command") {
+    const command = normalizeDedupeText(readStringArg(args, ["CommandLine", "command"]) ?? "");
+    if (command) {
+      signatures.push(`shell:${command}`);
+    }
+    return signatures;
+  }
+
+  const filePath = normalizeFilePathKey(readStringArg(args, ["Path", "path", "filePath", "file"]));
+  if (name === "read_file") {
+    if (filePath) {
+      signatures.push(`read:${filePath}`);
+    }
+    return signatures;
+  }
+  if (name === "edit_file" || name === "write_file") {
+    if (filePath) {
+      signatures.push(`edit:${filePath}`);
+    }
+    return signatures;
+  }
+  if (SEARCH_TOOL_NAMES.has(name)) {
+    const query = normalizeDedupeText(
+      readStringArg(args, ["query", "Query", "Pattern", "pattern"]) ?? name,
+    );
+    signatures.push(`search:${query}`);
+    signatures.push(`other:${normalizeMcpToolName(name)}:${canonicalizeJsonValue(args)}`);
+    return signatures;
+  }
+
+  const normalizedName = normalizeMcpToolName(name);
+  signatures.push(`other:${normalizedName}:${canonicalizeJsonValue(args)}`);
+  signatures.push(`other-label:Run ${normalizedName}`);
+  if (name === "ask_question") {
+    signatures.push("summary:Ask user question");
+  }
+  return signatures;
+}
+
+function buildTimelineToolCallSignatures(
+  item: Extract<AgentTimelineItem, { type: "tool_call" }>,
+): string[] {
+  const signatures: string[] = [];
+  if (item.callId) {
+    signatures.push(`id:${item.callId}`);
+  }
+  const rawTitle =
+    typeof item.metadata?.title === "string" ? normalizeDedupeText(item.metadata.title) : "";
+  if (rawTitle && !rawTitle.startsWith("Run ")) {
+    signatures.push(`summary:${rawTitle}`);
+  }
+
+  const detail = item.detail;
+  if (detail.type === "shell") {
+    const command = normalizeDedupeText(detail.command);
+    if (command) {
+      signatures.push(`shell:${command}`);
+    }
+  } else if (detail.type === "read") {
+    const filePath = normalizeFilePathKey(detail.filePath);
+    if (filePath) {
+      signatures.push(`read:${filePath}`);
+    }
+  } else if (detail.type === "edit") {
+    const filePath = normalizeFilePathKey(detail.filePath);
+    if (filePath) {
+      signatures.push(`edit:${filePath}`);
+    }
+  } else if (detail.type === "search") {
+    const query = normalizeDedupeText(detail.query);
+    if (query) {
+      signatures.push(`search:${query}`);
+    }
+  } else if (detail.type === "unknown") {
+    const normalizedName = normalizeMcpToolName(item.name);
+    const input = isRecord(detail.input) ? detail.input : {};
+    signatures.push(`other:${normalizedName}:${canonicalizeJsonValue(input)}`);
+  } else if (detail.type === "plain_text") {
+    const label = normalizeDedupeText(detail.label ?? rawTitle ?? item.name);
+    if (label) {
+      signatures.push(`other-label:${normalizeMcpToolName(label)}`);
+    }
+  }
+  return signatures;
+}
+
 function isSystemWakeupStep(step: AntigravityTranscriptStep): boolean {
   return step.source === "SYSTEM" && step.type !== "ERROR_MESSAGE" && step.type !== "CHECKPOINT";
 }
 
-function buildBufferedAssistantByMessageId(
+interface BufferedAssistantAggregation {
+  fullAssistantByKey: Map<string, string>;
+  keyByEventIndex: Map<number, string>;
+}
+
+function buildBufferedAssistantByKey(
   buffered: readonly AgentStreamEvent[],
-): Map<string, string> {
-  const fullAssistantByMessageId = new Map<string, string>();
-  for (const event of buffered) {
-    if (event.type === "timeline" && event.item.type === "assistant_message") {
-      const key = event.item.messageId ?? "";
-      fullAssistantByMessageId.set(
-        key,
-        (fullAssistantByMessageId.get(key) ?? "") + event.item.text,
-      );
+): BufferedAssistantAggregation {
+  const fullAssistantByKey = new Map<string, string>();
+  const keyByEventIndex = new Map<number, string>();
+  let anonymousRunId = 0;
+  let inAnonymousRun = false;
+
+  for (let i = 0; i < buffered.length; i += 1) {
+    const event = buffered[i]!;
+    if (event.type !== "timeline") {
+      continue;
     }
+    if (event.item.type !== "assistant_message") {
+      inAnonymousRun = false;
+      continue;
+    }
+    let key: string;
+    if (event.item.messageId) {
+      inAnonymousRun = false;
+      key = `msg:${event.item.messageId}`;
+    } else {
+      if (!inAnonymousRun) {
+        anonymousRunId += 1;
+        inAnonymousRun = true;
+      }
+      key = `anon:${anonymousRunId}`;
+    }
+    keyByEventIndex.set(i, key);
+    fullAssistantByKey.set(key, (fullAssistantByKey.get(key) ?? "") + event.item.text);
   }
-  return fullAssistantByMessageId;
+
+  return { fullAssistantByKey, keyByEventIndex };
+}
+
+interface CatchupEmissionPlan {
+  emittable: AgentStreamEvent[];
+  firstUnmatchedIndex: number | null;
+}
+
+interface CatchupClassificationContext {
+  buffered: readonly AgentStreamEvent[];
+  fullAssistantByKey: ReadonlyMap<string, string>;
+  keyByEventIndex: ReadonlyMap<number, string>;
+  skippedAssistantKeys: Set<string>;
+  skippedToolCallIds: Set<string>;
+  consumedPrefixByKey: Map<string, number>;
 }
 
 export class AntigravityAutonomousMonitor {
@@ -747,6 +932,7 @@ export class AntigravityAutonomousMonitor {
   private foregroundStarting = false;
 
   private cursorStepIndex = -1;
+  private providerSyncedStepIndex = -1;
   private baselineInitialized = false;
   private foregroundStartStepIndex = -1;
   private readonly foregroundAssistantByMessageId = new Map<string, string>();
@@ -768,14 +954,18 @@ export class AntigravityAutonomousMonitor {
   private hasProjectedAutonomousSteps = false;
   private readonly projectedAssistantTexts = new Set<string>();
   private readonly projectedReasoningTexts = new Set<string>();
-  private readonly projectedToolTitles = new Set<string>();
+  private readonly projectedErrorTexts = new Set<string>();
+  private readonly projectedToolSignatures = new Set<string>();
 
   // Layer-2 fallback catchup state when provider session cursor reset is unavailable or skipped
   private catchupGuardActive = false;
   private catchupPrePromptStepIndex = -1;
   private catchupRedispatched = false;
   private catchupBufferedEvents: AgentStreamEvent[] = [];
-  private catchupConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  private catchupFirstUnmatchedIndex: number | null = null;
+  private catchupFirstUnmatchedAt: number | null = null;
+  private catchupQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  private catchupMaxHoldTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(host: AntigravityAutonomousHost, options: AntigravityAutonomousMonitorOptions) {
     this.host = host;
@@ -817,6 +1007,7 @@ export class AntigravityAutonomousMonitor {
     this.rebuildOpenBackgroundTasks(steps);
     const maxStep = steps.length > 0 ? steps[steps.length - 1]!.step_index : -1;
     this.cursorStepIndex = maxStep;
+    this.providerSyncedStepIndex = maxStep;
     this.baselineInitialized = true;
     if (!this.host.isForegroundActive() && !this.foregroundStarting) {
       this.startIdleWatch();
@@ -943,8 +1134,10 @@ export class AntigravityAutonomousMonitor {
 
     const sessionId = this.host.getSessionId();
     let maxStepIndex = this.cursorStepIndex;
+    let transcriptSteps: AntigravityTranscriptStep[] = [];
     if (sessionId) {
       const { steps } = await this.transcriptReader.read(this.brainDir, sessionId);
+      transcriptSteps = steps;
       this.rebuildOpenBackgroundTasks(steps);
       if (steps.length > 0) {
         maxStepIndex = Math.max(maxStepIndex, steps[steps.length - 1]!.step_index);
@@ -962,14 +1155,24 @@ export class AntigravityAutonomousMonitor {
       }
     }
 
-    // Layer 2: Keep live background daemons untouched (or handle connections without
-    // cursor reset support) by buffering stale replay notifications on the first prompt
-    // dispatch and re-dispatching if agy prematurely resolves end_turn on stale steps.
+    // Layer 2: Keep live background daemons/subagents untouched (or handle connections without
+    // cursor reset support) by seeding dedupe sets across all unsynced transcript steps,
+    // buffering stale replay notifications, and re-dispatching if agy prematurely resolves
+    // end_turn on stale steps.
+    if (transcriptSteps.length > 0) {
+      this.seedProjectedDedupeFromTranscript(
+        transcriptSteps,
+        this.providerSyncedStepIndex,
+        maxStepIndex,
+      );
+    }
     this.catchupGuardActive = true;
     this.catchupPrePromptStepIndex = maxStepIndex;
     this.catchupRedispatched = false;
     this.catchupBufferedEvents = [];
-    this.armCatchupConfirmTimer();
+    this.catchupFirstUnmatchedIndex = null;
+    this.catchupFirstUnmatchedAt = null;
+    this.clearCatchupTimers();
   }
 
   interceptForegroundEvents(events: AgentStreamEvent[]): AgentStreamEvent[] {
@@ -977,12 +1180,17 @@ export class AntigravityAutonomousMonitor {
       return events;
     }
     const passThrough: AgentStreamEvent[] = [];
+    let bufferedTimelineEvent = false;
     for (const event of events) {
       if (isConversationTimelineEvent(event)) {
         this.catchupBufferedEvents.push(event);
+        bufferedTimelineEvent = true;
       } else {
         passThrough.push(event);
       }
+    }
+    if (bufferedTimelineEvent) {
+      this.scheduleCatchupEvaluationTimers();
     }
     return passThrough;
   }
@@ -1001,7 +1209,7 @@ export class AntigravityAutonomousMonitor {
       return false;
     }
 
-    this.clearCatchupTimer();
+    this.clearCatchupTimers();
     const sessionId = this.host.getSessionId();
     if (!sessionId || stopReason !== "end_turn" || this.catchupRedispatched) {
       this.flushAndDisarmCatchupGuard();
@@ -1018,7 +1226,10 @@ export class AntigravityAutonomousMonitor {
       const latestStep =
         steps.length > 0 ? steps[steps.length - 1]!.step_index : this.catchupPrePromptStepIndex;
       this.cursorStepIndex = Math.max(this.cursorStepIndex, latestStep);
+      this.providerSyncedStepIndex = Math.max(this.providerSyncedStepIndex, latestStep);
       this.catchupBufferedEvents = [];
+      this.catchupFirstUnmatchedIndex = null;
+      this.catchupFirstUnmatchedAt = null;
       this.catchupGuardActive = false;
       this.catchupRedispatched = true;
       this.clearProjectedDedupeState();
@@ -1254,7 +1465,8 @@ export class AntigravityAutonomousMonitor {
     this.hasProjectedAutonomousSteps = false;
     this.projectedAssistantTexts.clear();
     this.projectedReasoningTexts.clear();
-    this.projectedToolTitles.clear();
+    this.projectedErrorTexts.clear();
+    this.projectedToolSignatures.clear();
   }
 
   private async syncProviderCursorNow(targetMaxStepIndex?: number): Promise<boolean> {
@@ -1272,6 +1484,8 @@ export class AntigravityAutonomousMonitor {
           if (targetMaxStepIndex !== undefined) {
             this.cursorStepIndex = Math.max(this.cursorStepIndex, targetMaxStepIndex);
           }
+          const syncedStep = targetMaxStepIndex ?? this.cursorStepIndex;
+          this.providerSyncedStepIndex = Math.max(this.providerSyncedStepIndex, syncedStep);
           this.clearProjectedDedupeState();
           return true;
         }
@@ -1304,9 +1518,13 @@ export class AntigravityAutonomousMonitor {
     if (steps.length > 0) {
       const anchor = this.computePostForegroundAnchor(steps, eventType);
       this.cursorStepIndex = Math.max(this.cursorStepIndex, anchor);
+      if (eventType === "turn_completed") {
+        this.providerSyncedStepIndex = Math.max(this.providerSyncedStepIndex, anchor);
+      }
       this.baselineInitialized = true;
     } else if (!this.baselineInitialized) {
       this.cursorStepIndex = -1;
+      this.providerSyncedStepIndex = -1;
       this.baselineInitialized = true;
     }
 
@@ -1547,7 +1765,9 @@ export class AntigravityAutonomousMonitor {
     this.rebuildOpenBackgroundTasks(steps);
 
     if (!this.baselineInitialized) {
-      this.cursorStepIndex = steps[steps.length - 1]!.step_index;
+      const maxStep = steps[steps.length - 1]!.step_index;
+      this.cursorStepIndex = maxStep;
+      this.providerSyncedStepIndex = maxStep;
       this.baselineInitialized = true;
       return;
     }
@@ -1681,7 +1901,26 @@ export class AntigravityAutonomousMonitor {
   }
 
   private projectSystemStep(step: AntigravityTranscriptStep, turnId: string): void {
+    if (step.type === "ERROR_MESSAGE") {
+      const errText = stripLeadingWarningPrefix(step.error ?? step.content ?? "");
+      if (errText) {
+        this.projectedErrorTexts.add(errText);
+      }
+      return;
+    }
+
     this.awaitingPlannerResponse = true;
+    if (step.content && ALL_BACKGROUND_STOPPED_PATTERN.test(step.content)) {
+      this.openBackgroundTaskIds.clear();
+      this.autonomousBackgroundToolCalls.clear();
+      return;
+    }
+
+    const senderMatch = step.content ? SYSTEM_MESSAGE_SENDER_ID_PATTERN.exec(step.content) : null;
+    if (senderMatch?.[1]) {
+      this.openBackgroundTaskIds.delete(`subagent:${senderMatch[1]}`);
+    }
+
     const completedTask = extractCompletedSystemTask(step.content);
     if (!completedTask) {
       return;
@@ -1791,8 +2030,10 @@ export class AntigravityAutonomousMonitor {
       const name = tc.name ?? "tool";
       const args = isRecord(tc.args) ? tc.args : {};
       const snapshot = buildInitialToolSnapshot(callId, name, args);
-      this.projectedToolTitles.add(snapshot.title);
-      this.projectedToolTitles.add(`Run ${name}`);
+      for (const sig of buildTranscriptToolCallSignatures(tc)) {
+        this.projectedToolSignatures.add(sig);
+      }
+      this.projectedToolSignatures.add(`summary:${normalizeDedupeText(snapshot.title)}`);
       const item = this.host.registerToolSnapshot(snapshot);
       const pendingCall: PendingAutonomousToolCall = { callId, name, args };
       this.pendingToolCalls.push(pendingCall);
@@ -1822,6 +2063,10 @@ export class AntigravityAutonomousMonitor {
       if (pending) {
         this.autonomousBackgroundToolCalls.set(runningMatch[1], pending.callId);
       }
+    }
+    const subagentMatch = CREATED_SUBAGENT_ID_PATTERN.exec(cleanedOutput);
+    if (step.status === "DONE" && subagentMatch?.[1]) {
+      this.openBackgroundTaskIds.add(`subagent:${subagentMatch[1]}`);
     }
 
     if (!pending) {
@@ -1885,17 +2130,192 @@ export class AntigravityAutonomousMonitor {
 
   private rebuildOpenBackgroundTasks(steps: AntigravityTranscriptStep[]): void {
     this.openBackgroundTaskIds.clear();
+    const knownSubagentIds = new Set<string>();
+    const pendingPlannerCalls: AntigravityTranscriptToolCall[] = [];
+
     for (const step of steps) {
-      if (step.type === "GENERIC" && step.status === "RUNNING" && step.content) {
-        const match = BACKGROUND_TASK_RUNNING_PATTERN.exec(step.content);
-        if (match?.[1]) {
-          this.openBackgroundTaskIds.add(match[1]);
+      if (step.source === "MODEL" && step.type === "PLANNER_RESPONSE") {
+        pendingPlannerCalls.length = 0;
+        for (const tc of step.tool_calls ?? []) {
+          pendingPlannerCalls.push(tc);
         }
-      } else if (step.source === "SYSTEM" && step.content) {
+        continue;
+      }
+      if (step.type === "GENERIC") {
+        const pairedCall = pendingPlannerCalls.shift();
+        this.applyGenericStepToOpenTasks(step, pairedCall, knownSubagentIds);
+        continue;
+      }
+      if (step.source === "SYSTEM" && step.content) {
+        this.applySystemStepToOpenTasks(step.content);
+      }
+    }
+  }
+
+  private applyGenericStepToOpenTasks(
+    step: AntigravityTranscriptStep,
+    pairedCall: AntigravityTranscriptToolCall | undefined,
+    knownSubagentIds: Set<string>,
+  ): void {
+    if (step.status === "RUNNING" && step.content) {
+      const match = BACKGROUND_TASK_RUNNING_PATTERN.exec(step.content);
+      if (match?.[1]) {
+        this.openBackgroundTaskIds.add(match[1]);
+      }
+      return;
+    }
+    if (step.status !== "DONE") {
+      return;
+    }
+    if (step.content) {
+      const subagentMatch = CREATED_SUBAGENT_ID_PATTERN.exec(step.content);
+      if (subagentMatch?.[1]) {
+        knownSubagentIds.add(subagentMatch[1]);
+        this.openBackgroundTaskIds.add(`subagent:${subagentMatch[1]}`);
+      }
+    }
+    if (pairedCall) {
+      this.applyPairedCallToOpenTasks(pairedCall, knownSubagentIds);
+    }
+  }
+
+  private applyPairedCallToOpenTasks(
+    pairedCall: AntigravityTranscriptToolCall,
+    knownSubagentIds: ReadonlySet<string>,
+  ): void {
+    const callName = pairedCall.name?.trim();
+    const callArgs = isRecord(pairedCall.args) ? pairedCall.args : undefined;
+    if (!callName || !callArgs) {
+      return;
+    }
+    if (callName === "send_message") {
+      const recipient = readStringArg(callArgs, ["Recipient", "recipient"]);
+      if (recipient && knownSubagentIds.has(recipient)) {
+        this.openBackgroundTaskIds.add(`subagent:${recipient}`);
+      }
+      return;
+    }
+    if (callName === "manage_subagents") {
+      this.applyManageSubagentsToOpenTasks(callArgs);
+      return;
+    }
+    if (callName === "manage_task") {
+      const action = readStringArg(callArgs, ["Action", "action"]);
+      const taskId = readStringArg(callArgs, ["TaskId", "taskId"]);
+      if (action === "kill" && taskId) {
+        this.openBackgroundTaskIds.delete(taskId);
+      }
+    }
+  }
+
+  private applyManageSubagentsToOpenTasks(callArgs: Record<string, unknown>): void {
+    const action = readStringArg(callArgs, ["Action", "action"]);
+    if (action === "kill_all") {
+      for (const id of Array.from(this.openBackgroundTaskIds)) {
+        if (id.startsWith("subagent:")) {
+          this.openBackgroundTaskIds.delete(id);
+        }
+      }
+      return;
+    }
+    if (action === "kill" && Array.isArray(callArgs.ConversationIds)) {
+      for (const rawId of callArgs.ConversationIds) {
+        if (typeof rawId === "string" && rawId.trim()) {
+          this.openBackgroundTaskIds.delete(`subagent:${rawId.trim()}`);
+        }
+      }
+    }
+  }
+
+  private applySystemStepToOpenTasks(content: string): void {
+    if (ALL_BACKGROUND_STOPPED_PATTERN.test(content)) {
+      this.openBackgroundTaskIds.clear();
+      return;
+    }
+    const completed = extractCompletedSystemTask(content);
+    if (completed) {
+      this.openBackgroundTaskIds.delete(completed.taskId);
+    }
+    const senderMatch = SYSTEM_MESSAGE_SENDER_ID_PATTERN.exec(content);
+    if (senderMatch?.[1]) {
+      this.openBackgroundTaskIds.delete(`subagent:${senderMatch[1]}`);
+    }
+  }
+
+  private seedProjectedDedupeFromTranscript(
+    steps: readonly AntigravityTranscriptStep[],
+    syncedAfterStepIndex: number,
+    upToStepIndex: number,
+  ): void {
+    const completedTaskIds = new Set<string>();
+    for (const step of steps) {
+      if (step.step_index <= syncedAfterStepIndex || step.step_index > upToStepIndex) {
+        continue;
+      }
+      if (step.source === "SYSTEM" && step.content) {
         const completed = extractCompletedSystemTask(step.content);
         if (completed) {
-          this.openBackgroundTaskIds.delete(completed.taskId);
+          completedTaskIds.add(completed.taskId);
         }
+      }
+    }
+
+    const preSyncPlannerQueue: AntigravityTranscriptToolCall[] = [];
+    for (const step of steps) {
+      if (step.step_index > upToStepIndex) {
+        break;
+      }
+      if (step.step_index <= syncedAfterStepIndex) {
+        this.seedPreSyncCompletedTaskToolCall(step, preSyncPlannerQueue, completedTaskIds);
+        continue;
+      }
+      this.seedUnsyncedTranscriptStep(step);
+    }
+  }
+
+  private seedPreSyncCompletedTaskToolCall(
+    step: AntigravityTranscriptStep,
+    plannerQueue: AntigravityTranscriptToolCall[],
+    completedTaskIds: ReadonlySet<string>,
+  ): void {
+    if (step.source === "MODEL" && step.type === "PLANNER_RESPONSE") {
+      plannerQueue.length = 0;
+      for (const tc of step.tool_calls ?? []) {
+        plannerQueue.push(tc);
+      }
+      return;
+    }
+    if (step.type !== "GENERIC") {
+      return;
+    }
+    const pairedCall = plannerQueue.shift();
+    if (!pairedCall || step.status !== "RUNNING" || !step.content) {
+      return;
+    }
+    const taskId = BACKGROUND_TASK_RUNNING_PATTERN.exec(step.content)?.[1];
+    if (taskId && completedTaskIds.has(taskId)) {
+      for (const sig of buildTranscriptToolCallSignatures(pairedCall)) {
+        this.projectedToolSignatures.add(sig);
+      }
+    }
+  }
+
+  private seedUnsyncedTranscriptStep(step: AntigravityTranscriptStep): void {
+    if (step.thinking && step.thinking.trim().length > 0) {
+      this.projectedReasoningTexts.add(normalizeDedupeText(step.thinking));
+    }
+    if (step.type === "PLANNER_RESPONSE" && step.content && step.content.trim().length > 0) {
+      this.projectedAssistantTexts.add(normalizeDedupeText(step.content));
+    }
+    if (step.source === "SYSTEM" && step.type === "ERROR_MESSAGE") {
+      const errText = stripLeadingWarningPrefix(step.error ?? step.content ?? "");
+      if (errText) {
+        this.projectedErrorTexts.add(errText);
+      }
+    }
+    for (const tc of step.tool_calls ?? []) {
+      for (const sig of buildTranscriptToolCallSignatures(tc)) {
+        this.projectedToolSignatures.add(sig);
       }
     }
   }
@@ -1935,67 +2355,139 @@ export class AntigravityAutonomousMonitor {
     this.currentAutonomousUsage = undefined;
   }
 
-  private armCatchupConfirmTimer(): void {
-    this.clearCatchupTimer();
-    this.catchupConfirmTimer = setTimeout(() => {
-      this.catchupConfirmTimer = null;
-      if (!this.catchupGuardActive) return;
-      void this.confirmCatchupOrFlushLive();
-    }, CATCHUP_LIVE_CONFIRM_MS);
-    this.catchupConfirmTimer.unref?.();
-  }
+  private scheduleCatchupEvaluationTimers(): void {
+    if (this.catchupQuietTimer !== null) {
+      clearTimeout(this.catchupQuietTimer);
+    }
+    this.catchupQuietTimer = setTimeout(() => {
+      this.catchupQuietTimer = null;
+      this.evaluateCatchupBuffer("quiet");
+    }, CATCHUP_SETTLE_QUIET_MS);
+    this.catchupQuietTimer.unref?.();
 
-  private clearCatchupTimer(): void {
-    if (this.catchupConfirmTimer !== null) {
-      clearTimeout(this.catchupConfirmTimer);
-      this.catchupConfirmTimer = null;
+    if (this.catchupMaxHoldTimer === null) {
+      this.armCatchupPeriodicTimer(CATCHUP_SETTLE_QUIET_MS);
     }
   }
 
-  private async confirmCatchupOrFlushLive(): Promise<void> {
-    if (!this.catchupGuardActive) return;
-    // Stale cursor flushes complete in ~100ms. If the prompt is still running after
-    // CATCHUP_LIVE_CONFIRM_MS, it is executing a live turn; emit any non-duplicate
-    // buffered events and stream subsequent updates directly.
-    this.flushAndDisarmCatchupGuard();
+  private armCatchupPeriodicTimer(delayMs: number): void {
+    if (this.catchupMaxHoldTimer !== null) {
+      clearTimeout(this.catchupMaxHoldTimer);
+    }
+    this.catchupMaxHoldTimer = setTimeout(
+      () => {
+        this.catchupMaxHoldTimer = null;
+        this.evaluateCatchupBuffer("periodic");
+      },
+      Math.max(10, delayMs),
+    );
+    this.catchupMaxHoldTimer.unref?.();
   }
 
-  private flushAndDisarmCatchupGuard(): void {
-    this.clearCatchupTimer();
+  private clearCatchupTimers(): void {
+    if (this.catchupQuietTimer !== null) {
+      clearTimeout(this.catchupQuietTimer);
+      this.catchupQuietTimer = null;
+    }
+    if (this.catchupMaxHoldTimer !== null) {
+      clearTimeout(this.catchupMaxHoldTimer);
+      this.catchupMaxHoldTimer = null;
+    }
+  }
+
+  private evaluateCatchupBuffer(reason: "quiet" | "periodic"): void {
     if (!this.catchupGuardActive) {
       return;
     }
-    const buffered = this.catchupBufferedEvents;
-    this.catchupBufferedEvents = [];
-    this.catchupGuardActive = false;
+    const plan = this.planCatchupBufferEmission(this.catchupBufferedEvents);
+    if (plan.firstUnmatchedIndex === null) {
+      // Every buffered event so far is confirmed stale replay. Keep catchupGuardActive
+      // armed across arbitrarily large replay bursts and across the subsequent LLM
+      // thinking pause until genuinely unmatched live output arrives (or prompt settles).
+      this.catchupFirstUnmatchedIndex = null;
+      this.catchupFirstUnmatchedAt = null;
+      return;
+    }
 
-    const fullAssistantByMessageId = buildBufferedAssistantByMessageId(buffered);
-    const skippedMessageIds = new Set<string>();
-    const consumedPrefixByMessageId = new Map<string, number>();
+    if (reason === "quiet") {
+      this.flushAndDisarmCatchupGuard(plan.emittable);
+      return;
+    }
+
+    const now = Date.now();
+    if (
+      this.catchupFirstUnmatchedIndex !== plan.firstUnmatchedIndex ||
+      this.catchupFirstUnmatchedAt === null
+    ) {
+      this.catchupFirstUnmatchedIndex = plan.firstUnmatchedIndex;
+      this.catchupFirstUnmatchedAt = now;
+      this.armCatchupPeriodicTimer(CATCHUP_SETTLE_QUIET_MS);
+      return;
+    }
+
+    const heldMs = now - this.catchupFirstUnmatchedAt;
+    if (heldMs >= CATCHUP_MAX_LIVE_HOLD_MS) {
+      this.flushAndDisarmCatchupGuard(plan.emittable);
+      return;
+    }
+    this.armCatchupPeriodicTimer(
+      Math.min(CATCHUP_SETTLE_QUIET_MS, CATCHUP_MAX_LIVE_HOLD_MS - heldMs),
+    );
+  }
+
+  private planCatchupBufferEmission(buffered: readonly AgentStreamEvent[]): CatchupEmissionPlan {
+    const { fullAssistantByKey, keyByEventIndex } = buildBufferedAssistantByKey(buffered);
+    const context: CatchupClassificationContext = {
+      buffered,
+      fullAssistantByKey,
+      keyByEventIndex,
+      skippedAssistantKeys: new Set<string>(),
+      skippedToolCallIds: new Set<string>(),
+      consumedPrefixByKey: new Map<string, number>(),
+    };
+    const emittable: AgentStreamEvent[] = [];
+    let firstUnmatchedIndex: number | null = null;
     let droppingStalePrefix = true;
 
     for (let i = 0; i < buffered.length; i += 1) {
       const event = buffered[i]!;
       if (droppingStalePrefix) {
-        const decision = this.classifyBufferedCatchupEvent(
-          buffered,
-          i,
-          fullAssistantByMessageId,
-          skippedMessageIds,
-          consumedPrefixByMessageId,
-        );
+        const decision = this.classifyBufferedCatchupEvent(context, i);
+        const startIdx = i;
         i = decision.nextIndex;
         if (decision.kind === "drop") {
           continue;
         }
         droppingStalePrefix = false;
+        firstUnmatchedIndex = startIdx;
         if (decision.kind === "emit_trimmed") {
-          this.recordForegroundTimelineEvent(decision.event);
-          this.host.emitEvent(decision.event);
+          emittable.push(decision.event);
           continue;
         }
       }
+      emittable.push(event);
+    }
 
+    return { emittable, firstUnmatchedIndex };
+  }
+
+  private flushAndDisarmCatchupGuard(precomputedEmittable?: readonly AgentStreamEvent[]): void {
+    this.clearCatchupTimers();
+    if (!this.catchupGuardActive) {
+      return;
+    }
+    const buffered = this.catchupBufferedEvents;
+    this.catchupBufferedEvents = [];
+    this.catchupFirstUnmatchedIndex = null;
+    this.catchupFirstUnmatchedAt = null;
+    this.catchupGuardActive = false;
+    this.providerSyncedStepIndex = Math.max(
+      this.providerSyncedStepIndex,
+      this.catchupPrePromptStepIndex,
+    );
+
+    const emittable = precomputedEmittable ?? this.planCatchupBufferEmission(buffered).emittable;
+    for (const event of emittable) {
       this.recordForegroundTimelineEvent(event);
       this.host.emitEvent(event);
     }
@@ -2004,38 +2496,42 @@ export class AntigravityAutonomousMonitor {
   }
 
   private classifyBufferedCatchupEvent(
-    buffered: readonly AgentStreamEvent[],
+    context: CatchupClassificationContext,
     index: number,
-    fullAssistantByMessageId: ReadonlyMap<string, string>,
-    skippedMessageIds: Set<string>,
-    consumedPrefixByMessageId: Map<string, number>,
   ):
     | { kind: "drop"; nextIndex: number }
     | { kind: "emit_as_is"; nextIndex: number }
     | { kind: "emit_trimmed"; nextIndex: number; event: AgentStreamEvent } {
-    const event = buffered[index]!;
+    const event = context.buffered[index]!;
     if (event.type !== "timeline") {
       return { kind: "emit_as_is", nextIndex: index };
     }
     if (event.item.type === "reasoning") {
-      const reasoningEnd = this.findStaleReasoningBlockEnd(buffered, index, event.item.text);
+      const reasoningEnd = this.findStaleReasoningBlockEnd(
+        context.buffered,
+        index,
+        event.item.text,
+      );
       return reasoningEnd !== null
         ? { kind: "drop", nextIndex: reasoningEnd }
         : { kind: "emit_as_is", nextIndex: index };
     }
     if (event.item.type === "assistant_message") {
-      return this.classifyBufferedAssistantEvent(
-        event,
-        event.item,
-        index,
-        fullAssistantByMessageId,
-        skippedMessageIds,
-        consumedPrefixByMessageId,
-      );
+      return this.classifyBufferedAssistantEvent(context, event, event.item, index);
     }
-    return this.isDuplicateAutonomousReplayEvent(event)
-      ? { kind: "drop", nextIndex: index }
-      : { kind: "emit_as_is", nextIndex: index };
+    if (event.item.type === "tool_call") {
+      if (event.item.callId && context.skippedToolCallIds.has(event.item.callId)) {
+        return { kind: "drop", nextIndex: index };
+      }
+      if (this.isDuplicateAutonomousReplayEvent(event)) {
+        if (event.item.callId) {
+          context.skippedToolCallIds.add(event.item.callId);
+        }
+        return { kind: "drop", nextIndex: index };
+      }
+      return { kind: "emit_as_is", nextIndex: index };
+    }
+    return { kind: "emit_as_is", nextIndex: index };
   }
 
   private findStaleReasoningBlockEnd(
@@ -2060,25 +2556,21 @@ export class AntigravityAutonomousMonitor {
   }
 
   private classifyBufferedAssistantEvent(
+    context: CatchupClassificationContext,
     event: Extract<AgentStreamEvent, { type: "timeline" }>,
     item: Extract<AgentTimelineItem, { type: "assistant_message" }>,
     index: number,
-    fullAssistantByMessageId: ReadonlyMap<string, string>,
-    skippedMessageIds: Set<string>,
-    consumedPrefixByMessageId: Map<string, number>,
   ):
     | { kind: "drop"; nextIndex: number }
     | { kind: "emit_as_is"; nextIndex: number }
     | { kind: "emit_trimmed"; nextIndex: number; event: AgentStreamEvent } {
-    const msgKey = item.messageId ?? "";
-    if (msgKey && skippedMessageIds.has(msgKey)) {
+    const msgKey = context.keyByEventIndex.get(index) ?? `msg:${item.messageId ?? ""}`;
+    if (context.skippedAssistantKeys.has(msgKey)) {
       return { kind: "drop", nextIndex: index };
     }
-    const fullText = fullAssistantByMessageId.get(msgKey) ?? item.text;
-    if (this.projectedAssistantTexts.has(normalizeDedupeText(fullText))) {
-      if (msgKey) {
-        skippedMessageIds.add(msgKey);
-      }
+    const fullText = context.fullAssistantByKey.get(msgKey) ?? item.text;
+    if (this.isExactStaleAssistantOrErrorText(fullText)) {
+      context.skippedAssistantKeys.add(msgKey);
       return { kind: "drop", nextIndex: index };
     }
     const stalePrefixCharLen = this.findStaleAssistantPrefixCharLength(fullText);
@@ -2089,7 +2581,7 @@ export class AntigravityAutonomousMonitor {
       item.text,
       msgKey,
       stalePrefixCharLen,
-      consumedPrefixByMessageId,
+      context.consumedPrefixByKey,
     );
     if (!remainder) {
       return { kind: "drop", nextIndex: index };
@@ -2104,36 +2596,92 @@ export class AntigravityAutonomousMonitor {
     };
   }
 
+  private isExactStaleAssistantOrErrorText(text: string): boolean {
+    const normalized = normalizeDedupeText(text);
+    if (this.projectedAssistantTexts.has(normalized)) {
+      return true;
+    }
+    const strippedErr = stripLeadingWarningPrefix(text);
+    return strippedErr.length > 0 && this.projectedErrorTexts.has(strippedErr);
+  }
+
   private findStaleAssistantPrefixCharLength(fullText: string): number | null {
-    let leadingWs = 0;
-    while (leadingWs < fullText.length && /\s/.test(fullText[leadingWs]!)) {
-      leadingWs += 1;
-    }
-    const trimmedLeading = fullText.slice(leadingWs);
-    let bestProjected: string | null = null;
-    for (const projected of this.projectedAssistantTexts) {
-      if (!projected) continue;
-      if (
-        normalizeDedupeText(trimmedLeading).startsWith(projected) &&
-        (bestProjected === null || projected.length > bestProjected.length)
-      ) {
-        bestProjected = projected;
+    let cursor = 0;
+    while (cursor < fullText.length) {
+      const nextCursor = this.matchOneStaleAssistantOrErrorPrefix(fullText, cursor);
+      if (nextCursor === null || nextCursor <= cursor) {
+        break;
       }
+      cursor = nextCursor;
     }
-    if (!bestProjected) {
+    return cursor > 0 ? cursor : null;
+  }
+
+  private matchOneStaleAssistantOrErrorPrefix(fullText: string, startIndex: number): number | null {
+    let contentStart = startIndex;
+    while (contentStart < fullText.length && /\s/.test(fullText[contentStart]!)) {
+      contentStart += 1;
+    }
+    if (contentStart >= fullText.length) {
       return null;
     }
-    // Map normalized projected length back onto trimmedLeading accounting for CRLF
+
+    const bestAssistant = this.findLongestMatchingPrefix(
+      fullText.slice(contentStart),
+      this.projectedAssistantTexts,
+    );
+
+    const warnPrefixMatch = /^(?:⚠\uFE0F?\s*)+/u.exec(fullText.slice(contentStart));
+    const errStart = contentStart + (warnPrefixMatch ? warnPrefixMatch[0].length : 0);
+    const bestError =
+      errStart < fullText.length
+        ? this.findLongestMatchingPrefix(fullText.slice(errStart), this.projectedErrorTexts)
+        : null;
+
+    if (
+      bestError !== null &&
+      (bestAssistant === null || errStart + bestError.length > contentStart + bestAssistant.length)
+    ) {
+      return this.advanceNormalizedLength(fullText, errStart, bestError.length);
+    }
+    if (bestAssistant !== null) {
+      return this.advanceNormalizedLength(fullText, contentStart, bestAssistant.length);
+    }
+    return null;
+  }
+
+  private findLongestMatchingPrefix(
+    rawSlice: string,
+    candidates: ReadonlySet<string>,
+  ): string | null {
+    const normalizedSlice = normalizeDedupeText(rawSlice);
+    let best: string | null = null;
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (
+        normalizedSlice.startsWith(candidate) &&
+        (best === null || candidate.length > best.length)
+      ) {
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  private advanceNormalizedLength(
+    fullText: string,
+    rawStart: number,
+    normalizedLength: number,
+  ): number {
     let normPos = 0;
-    let rawPos = leadingWs;
-    while (rawPos < fullText.length && normPos < bestProjected.length) {
+    let rawPos = rawStart;
+    while (rawPos < fullText.length && normPos < normalizedLength) {
       if (fullText[rawPos] === "\r" && fullText[rawPos + 1] === "\n") {
         rawPos += 2;
-        normPos += 1;
       } else {
         rawPos += 1;
-        normPos += 1;
       }
+      normPos += 1;
     }
     while (rawPos < fullText.length && (fullText[rawPos] === "\r" || fullText[rawPos] === "\n")) {
       rawPos += 1;
@@ -2145,21 +2693,23 @@ export class AntigravityAutonomousMonitor {
     chunkText: string,
     msgKey: string,
     stalePrefixCharLen: number,
-    consumedByMsgId: Map<string, number>,
+    consumedByKey: Map<string, number>,
   ): string {
-    const alreadyConsumed = consumedByMsgId.get(msgKey) ?? 0;
+    const alreadyConsumed = consumedByKey.get(msgKey) ?? 0;
     const remainingToDrop = Math.max(0, stalePrefixCharLen - alreadyConsumed);
     if (remainingToDrop === 0) {
       return chunkText;
     }
     const dropNow = Math.min(chunkText.length, remainingToDrop);
-    consumedByMsgId.set(msgKey, alreadyConsumed + dropNow);
+    consumedByKey.set(msgKey, alreadyConsumed + dropNow);
     return chunkText.slice(dropNow);
   }
 
   private clearCatchupGuard(): void {
-    this.clearCatchupTimer();
+    this.clearCatchupTimers();
     this.catchupBufferedEvents = [];
+    this.catchupFirstUnmatchedIndex = null;
+    this.catchupFirstUnmatchedAt = null;
     this.catchupGuardActive = false;
   }
 
@@ -2168,17 +2718,15 @@ export class AntigravityAutonomousMonitor {
       return false;
     }
     if (event.item.type === "assistant_message") {
-      return this.projectedAssistantTexts.has(normalizeDedupeText(event.item.text));
+      return this.isExactStaleAssistantOrErrorText(event.item.text);
     }
     if (event.item.type === "reasoning") {
       return this.projectedReasoningTexts.has(normalizeDedupeText(event.item.text));
     }
     if (event.item.type === "tool_call") {
-      const title =
-        typeof event.item.metadata?.title === "string"
-          ? event.item.metadata.title
-          : event.item.name;
-      return this.projectedToolTitles.has(title);
+      return buildTimelineToolCallSignatures(event.item).some((sig) =>
+        this.projectedToolSignatures.has(sig),
+      );
     }
     return false;
   }
