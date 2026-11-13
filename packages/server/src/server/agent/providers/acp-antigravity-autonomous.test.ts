@@ -1741,4 +1741,721 @@ describe("Antigravity ACP autonomous turn bridge", () => {
 
     await session.close();
   });
+
+  test("does not duplicate trailing reply after mid-turn stream interruption ERROR_MESSAGE + tool-calling continuation (edd2bbec regression)", async () => {
+    const sessionId = "a7c4367e-0a3d-402b-83c7-dd2fb8049346";
+    const events: AgentStreamEvent[] = [];
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const finalReply =
+      "已向夜间执行 Agent（fd9ec1dc）发送完整的 42 款业务地图 v4 三轮闭环执行方案与可直接运行的 PowerShell 脚本。";
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      prompt: async ({ prompt }) => {
+        const text = prompt.map((b) => b.text ?? "").join("");
+        // Exact step structure from production session edd2bbec (steps 350..374):
+        // - step 366: thinking-only PLANNER_RESPONSE with empty tool_calls (cut off by stream drop)
+        // - step 367: SYSTEM ERROR_MESSAGE ("The stream was interrupted...")
+        // - step 368: PLANNER_RESPONSE with tool_calls [read_file] and NO content
+        // - step 369: GENERIC DONE
+        // - step 372: PLANNER_RESPONSE with tool_calls [mcp_paseo_send_agent_prompt] and NO content
+        // - step 373: GENERIC DONE
+        // - step 374: terminal PLANNER_RESPONSE with final assistant reply
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 350,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 366,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Preparing final PowerShell script before stream interruption.",
+            content: "",
+          },
+          {
+            step_index: 367,
+            source: "SYSTEM",
+            type: "ERROR_MESSAGE",
+            status: "DONE",
+            content:
+              "Error: The stream was interrupted. Please continue the task you were working on.",
+          },
+          {
+            step_index: 368,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Resuming after stream interruption: reading cli.py.",
+            tool_calls: [{ id: "tc-read-1", name: "read_file", args: { Path: "D:/repo/cli.py" } }],
+          },
+          {
+            step_index: 369,
+            source: "MODEL",
+            type: "GENERIC",
+            status: "DONE",
+            content: "Showing lines 1-50 of 50",
+          },
+          {
+            step_index: 372,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Sending prompt to overnight agent.",
+            tool_calls: [
+              {
+                id: "tc-paseo-1",
+                name: "mcp_paseo_send_agent_prompt",
+                args: { agentId: "fd9ec1dc", prompt: "run sweep" },
+              },
+            ],
+          },
+          {
+            step_index: 373,
+            source: "MODEL",
+            type: "GENERIC",
+            status: "DONE",
+            content: '{"ok":true}',
+          },
+          {
+            step_index: 374,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            thinking: "Summarizing final delivery.",
+            content: finalReply,
+          },
+        ]);
+
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Resuming after stream interruption: reading cli.py." },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-read-1",
+            title: "Read cli.py",
+            kind: "read",
+            status: "completed",
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Summarizing final delivery." },
+          },
+        });
+        // Stream final reply in chunks just like real agy.exe acp
+        for (const chunk of [
+          "已向夜间执行 Agent（fd9ec1dc）",
+          "发送完整的 42 款业务地图 v4 三轮闭环执行方案",
+          "与可直接运行的 PowerShell 脚本。",
+        ]) {
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "fg-msg-374",
+              content: { type: "text", text: chunk },
+            },
+          });
+        }
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    await session.startTurn("开始夜间三轮编排");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+
+    // Wait several poll cycles to ensure post-foreground anchor + idle polling never re-emit steps 367..374
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const startedTurnIds = events.flatMap((e) => (e.type === "turn_started" ? [e.turnId] : []));
+    expect(startedTurnIds).toHaveLength(1);
+    expect(startedTurnIds[0]).not.toMatch(/^autonomous-/);
+
+    const combinedAssistantByMsgId = new Map<string, string>();
+    for (const event of events) {
+      if (event.type === "timeline" && event.item.type === "assistant_message") {
+        const key = event.item.messageId ?? "default";
+        combinedAssistantByMsgId.set(
+          key,
+          (combinedAssistantByMsgId.get(key) ?? "") + event.item.text,
+        );
+      }
+    }
+    expect(Array.from(combinedAssistantByMsgId.values())).toEqual([finalReply]);
+
+    // Standalone CHECKPOINT / ERROR_MESSAGE while idle must NOT open a stuck autonomous turn
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 375,
+        source: "SYSTEM",
+        type: "CHECKPOINT",
+        status: "DONE",
+        content: "# Resuming from a compaction\n<CONTEXT_SUMMARY>...</CONTEXT_SUMMARY>",
+      },
+      {
+        step_index: 376,
+        source: "SYSTEM",
+        type: "ERROR_MESSAGE",
+        status: "DONE",
+        content: "Error: transient warning",
+      },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(events.filter((e) => e.type === "turn_started")).toHaveLength(1);
+    expect(session.getPendingPermissions()).toHaveLength(0);
+
+    await session.close();
+  });
+
+  test("does not duplicate foreground turn on mid-turn SYSTEM_MESSAGE wakeup + CHECKPOINT while still projecting genuinely un-emitted trailing SYSTEM_MESSAGE wakeups", async () => {
+    const sessionId = "mid-turn-and-trailing-wakeup-session";
+    const events: AgentStreamEvent[] = [];
+    let turnNumber = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      prompt: async ({ prompt }) => {
+        turnNumber += 1;
+        const text = prompt.map((b) => b.text ?? "").join("");
+
+        if (turnNumber === 1) {
+          // Exact pattern from 901336fb / e84e804c / 6ae9e6c0:
+          // Interim tc=[] message -> mid-turn SYSTEM_MESSAGE -> tool-calling PLANNER_RESPONSE (no content)
+          // -> CHECKPOINT -> terminal foreground PLANNER_RESPONSE
+          await appendTranscriptSteps(brainDir, sessionId, [
+            {
+              step_index: 0,
+              source: "USER_EXPLICIT",
+              type: "USER_INPUT",
+              status: "DONE",
+              content: text,
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [
+                {
+                  name: "run_command",
+                  args: { CommandLine: "npm test", toolSummary: "Run tests" },
+                },
+              ],
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "RUNNING",
+              content: `Tool is running as a background task with task id: ${sessionId}/task-1`,
+            },
+            {
+              step_index: 3,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "已启动后台测试，正在等待结果。",
+            },
+            {
+              step_index: 4,
+              source: "SYSTEM",
+              type: "SYSTEM_MESSAGE",
+              status: "DONE",
+              content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+            },
+            {
+              step_index: 5,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              thinking: "Task-1 finished inside the foreground turn; inspecting report.",
+              tool_calls: [{ name: "read_file", args: { Path: "D:/repo/report.json" } }],
+            },
+            {
+              step_index: 6,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "DONE",
+              content: '{"passed":42}',
+            },
+            {
+              step_index: 7,
+              source: "SYSTEM",
+              type: "CHECKPOINT",
+              status: "DONE",
+              content: "# Resuming from a compaction",
+            },
+            {
+              step_index: 8,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "第一轮前台任务已在同一回合内全部完成（42 passed）。",
+            },
+          ]);
+
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-interim-1",
+              content: { type: "text", text: "已启动后台测试，正在等待结果。" },
+            },
+          });
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-final-1",
+              content: {
+                type: "text",
+                text: "第一轮前台任务已在同一回合内全部完成（42 passed）。",
+              },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        // Turn 2: Mid-turn SYSTEM_MESSAGE handled in foreground PLUS a second fast trailing
+        // SYSTEM_MESSAGE + PLANNER_RESPONSE written on disk right after Turn 2's foreground reply!
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 9,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 10,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "正在执行第二轮并启动快速后台校验。",
+          },
+          {
+            step_index: 11,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-fast-1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+          },
+          {
+            step_index: 12,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [{ name: "read_file", args: { Path: "D:/repo/check.txt" } }],
+          },
+          {
+            step_index: 13,
+            source: "MODEL",
+            type: "GENERIC",
+            status: "DONE",
+            content: "ok",
+          },
+          {
+            step_index: 14,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "第二轮前台收尾完毕。",
+          },
+          // Fast trailing wakeup that landed on disk right before post-foreground anchor read transcript!
+          {
+            step_index: 15,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-fast-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+          },
+          {
+            step_index: 16,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "异步补充通知：task-fast-2 也已顺利通过。",
+          },
+        ]);
+
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "m-interim-2",
+            content: { type: "text", text: "正在执行第二轮并启动快速后台校验。" },
+          },
+        });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "m-final-2",
+            content: { type: "text", text: "第二轮前台收尾完毕。" },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    // Run Turn 1 -> must NOT produce an autonomous turn
+    await session.startTurn("跑第一轮");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(events.filter((e) => e.type === "turn_started")).toHaveLength(1);
+
+    // Run Turn 2 -> foreground completes (turn 2) + trailing step 15..16 projected once as autonomous (turn 3)
+    await session.startTurn("跑第二轮");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(3);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(countCompletedTurns(events)).toBe(3);
+
+    const assistantTexts = events.flatMap((e) =>
+      e.type === "timeline" && e.item.type === "assistant_message" ? [e.item.text] : [],
+    );
+    expect(assistantTexts).toEqual([
+      "已启动后台测试，正在等待结果。",
+      "第一轮前台任务已在同一回合内全部完成（42 passed）。",
+      "正在执行第二轮并启动快速后台校验。",
+      "第二轮前台收尾完毕。",
+      "异步补充通知：task-fast-2 也已顺利通过。",
+    ]);
+
+    await session.close();
+  });
+
+  test("prevents duplicate autonomous replay when a turn_completed subscriber immediately starts the next foreground turn", async () => {
+    const sessionId = "back-to-back-foreground-race-session";
+    const events: AgentStreamEvent[] = [];
+    let turnCount = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+
+    let triggeredFollowUp = false;
+    session.subscribe((event) => {
+      events.push(event);
+      if (event.type === "turn_completed" && !triggeredFollowUp) {
+        triggeredFollowUp = true;
+        // Synchronously kick off Turn 2 inside Turn 1's turn_completed callback!
+        void session.startTurn("紧接着执行第二轮");
+      }
+    });
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      prompt: async ({ prompt }) => {
+        turnCount += 1;
+        const text = prompt.map((b) => b.text ?? "").join("");
+        const base = (turnCount - 1) * 2;
+        const reply = turnCount === 1 ? "第一轮正式回复。" : "第二轮正式回复。";
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: base,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: base + 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: reply,
+          },
+        ]);
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: `fg-${turnCount}`,
+            content: { type: "text", text: reply },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    await session.startTurn("开始第一轮");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const startedTurnIds = events.flatMap((e) => (e.type === "turn_started" ? [e.turnId] : []));
+    expect(startedTurnIds).toHaveLength(2);
+    expect(startedTurnIds.every((id) => !id.startsWith("autonomous-"))).toBe(true);
+
+    const assistantTexts = events.flatMap((e) =>
+      e.type === "timeline" && e.item.type === "assistant_message" ? [e.item.text] : [],
+    );
+    expect(assistantTexts).toEqual(["第一轮正式回复。", "第二轮正式回复。"]);
+
+    await session.close();
+  });
+
+  test("deduplicates multi-chunk stale replay in Layer-2 catchup guard without truncating live messages sharing a short prefix", async () => {
+    const sessionId = "chunked-catchup-dedupe-session";
+    const events: AgentStreamEvent[] = [];
+    let promptCalls = 0;
+
+    const session = new ACPAgentSession(
+      { provider: "antigravity", cwd: tempDir },
+      {
+        provider: "antigravity",
+        logger,
+        defaultCommand: ["agy.exe", "acp"],
+        defaultModes: [],
+        capabilities: new ACPAgentClient({
+          provider: "antigravity",
+          logger,
+          defaultCommand: ["agy", "acp"],
+        }).capabilities,
+        antigravityBrainDir: brainDir,
+        antigravityAutonomousPollMs: 15,
+      },
+    );
+    session.subscribe((event) => events.push(event));
+
+    const internals = asInternals<FakeAntigravitySessionInternals>(session);
+    internals.sessionId = sessionId;
+    internals.agentCapabilities = {
+      loadSession: true,
+      sessionCapabilities: { close: {}, resume: {}, load: {}, list: {} },
+    };
+    internals.connection = {
+      signal: new AbortController().signal,
+      cancel: async () => undefined,
+      unstable_closeSession: async () => ({}),
+      unstable_resumeSession: async () => ({}),
+      prompt: async ({ prompt }) => {
+        promptCalls += 1;
+        const text = prompt.map((b) => b.text ?? "").join("");
+        if (promptCalls === 1) {
+          await appendTranscriptSteps(brainDir, sessionId, [
+            {
+              step_index: 0,
+              source: "USER_EXPLICIT",
+              type: "USER_INPUT",
+              status: "DONE",
+              content: text,
+            },
+            {
+              step_index: 1,
+              source: "MODEL",
+              type: "GENERIC",
+              status: "RUNNING",
+              content: `Tool is running as a background task with task id: ${sessionId}/task-daemon`,
+            },
+            {
+              step_index: 2,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              content: "守护进程已启动。",
+            },
+          ]);
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-turn1",
+              content: { type: "text", text: "守护进程已启动。" },
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+
+        // Turn 2 while task-daemon is still open (Layer-2 catchup guard active):
+        // Simulate agy flushing multi-chunk stale autonomous thinking + assistant message
+        // AND then streaming a live response in the same prompt (e.g. flushed on live interaction)!
+        await appendTranscriptSteps(brainDir, sessionId, [
+          {
+            step_index: 5,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            status: "DONE",
+            content: text,
+          },
+          {
+            step_index: 6,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "已为您汇总最新健康状态：一切正常。",
+          },
+        ]);
+
+        // Replayed multi-chunk stale reasoning + assistant message from step 4
+        for (const thoughtChunk of ["Checking daemon port.\n\n", "Port 8080 is healthy."]) {
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: thoughtChunk },
+            },
+          });
+        }
+        for (const staleChunk of ["已完成端口探活：", "8080 监听正常，", "无异常日志。"]) {
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "stale-auto-msg",
+              content: { type: "text", text: staleChunk },
+            },
+          });
+        }
+
+        // Live response chunks starting with the SAME character "已" as the stale message!
+        for (const liveChunk of ["已", "为您汇总最新健康状态：", "一切正常。"]) {
+          await session.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "live-msg-6",
+              content: { type: "text", text: liveChunk },
+            },
+          });
+        }
+        return { stopReason: "end_turn" };
+      },
+    };
+
+    await session.startTurn("启动守护进程");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(1);
+    });
+
+    // Autonomous wakeup while daemon stays open
+    await appendTranscriptSteps(brainDir, sessionId, [
+      {
+        step_index: 3,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>Task id "${sessionId}/task-probe" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        thinking: "Checking daemon port.\n\nPort 8080 is healthy.",
+        content: "已完成端口探活：8080 监听正常，无异常日志。",
+      },
+    ]);
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(2);
+    });
+
+    await session.startTurn("现在状态怎么样");
+    await vi.waitFor(() => {
+      expect(countCompletedTurns(events)).toBe(3);
+    });
+
+    const byMessageId = new Map<string, string>();
+    const messageOrder: string[] = [];
+    for (const event of events) {
+      if (event.type === "timeline" && event.item.type === "assistant_message") {
+        const key = event.item.messageId ?? "default";
+        if (!byMessageId.has(key)) {
+          messageOrder.push(key);
+        }
+        byMessageId.set(key, (byMessageId.get(key) ?? "") + event.item.text);
+      }
+    }
+
+    expect(messageOrder.map((id) => byMessageId.get(id))).toEqual([
+      "守护进程已启动。",
+      "已完成端口探活：8080 监听正常，无异常日志。",
+      "已为您汇总最新健康状态：一切正常。",
+    ]);
+
+    const reasoningTexts = events.flatMap((e) =>
+      e.type === "timeline" && e.item.type === "reasoning" ? [e.item.text] : [],
+    );
+    expect(reasoningTexts).toEqual(["Checking daemon port.\n\nPort 8080 is healthy."]);
+
+    await session.close();
+  });
 });

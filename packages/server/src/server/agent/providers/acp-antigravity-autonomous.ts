@@ -707,6 +707,30 @@ function isConversationTimelineEvent(event: AgentStreamEvent): boolean {
   return event.type === "timeline";
 }
 
+function normalizeDedupeText(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+function isSystemWakeupStep(step: AntigravityTranscriptStep): boolean {
+  return step.source === "SYSTEM" && step.type !== "ERROR_MESSAGE" && step.type !== "CHECKPOINT";
+}
+
+function buildBufferedAssistantByMessageId(
+  buffered: readonly AgentStreamEvent[],
+): Map<string, string> {
+  const fullAssistantByMessageId = new Map<string, string>();
+  for (const event of buffered) {
+    if (event.type === "timeline" && event.item.type === "assistant_message") {
+      const key = event.item.messageId ?? "";
+      fullAssistantByMessageId.set(
+        key,
+        (fullAssistantByMessageId.get(key) ?? "") + event.item.text,
+      );
+    }
+  }
+  return fullAssistantByMessageId;
+}
+
 export class AntigravityAutonomousMonitor {
   private readonly host: AntigravityAutonomousHost;
   private readonly brainDir: string;
@@ -719,12 +743,18 @@ export class AntigravityAutonomousMonitor {
   private pollInFlight: Promise<void> | null = null;
   private pollRequestedAgain = false;
   private cursorSyncInFlight: Promise<boolean> | null = null;
+  private postForegroundAnchorInFlight: Promise<void> | null = null;
+  private foregroundStarting = false;
 
   private cursorStepIndex = -1;
   private baselineInitialized = false;
   private foregroundStartStepIndex = -1;
   private readonly foregroundAssistantByMessageId = new Map<string, string>();
+  private foregroundCombinedAssistantText = "";
   private readonly foregroundAssistantTexts = new Set<string>();
+  private currentForegroundReasoningBuffer = "";
+  private readonly foregroundReasoningTexts = new Set<string>();
+  private readonly foregroundToolCallIds = new Set<string>();
 
   private activeAutonomousTurnId: string | null = null;
   private awaitingPlannerResponse = false;
@@ -762,7 +792,11 @@ export class AntigravityAutonomousMonitor {
   }
 
   async hasPendingActivity(): Promise<boolean> {
-    if (this.activeAutonomousTurnId !== null || this.cursorSyncInFlight !== null) {
+    if (
+      this.activeAutonomousTurnId !== null ||
+      this.cursorSyncInFlight !== null ||
+      this.postForegroundAnchorInFlight !== null
+    ) {
       return true;
     }
     const sessionId = this.host.getSessionId();
@@ -784,67 +818,119 @@ export class AntigravityAutonomousMonitor {
     const maxStep = steps.length > 0 ? steps[steps.length - 1]!.step_index : -1;
     this.cursorStepIndex = maxStep;
     this.baselineInitialized = true;
-    if (!this.host.isForegroundActive()) {
+    if (!this.host.isForegroundActive() && !this.foregroundStarting) {
       this.startIdleWatch();
     }
   }
 
   recordForegroundAssistantText(text: string, messageId?: string): void {
-    const trimmed = text.trim();
+    this.currentForegroundReasoningBuffer = "";
+    this.foregroundCombinedAssistantText += text;
+    const trimmed = normalizeDedupeText(text);
     if (trimmed) {
       this.foregroundAssistantTexts.add(trimmed);
     }
     if (messageId) {
       const next = (this.foregroundAssistantByMessageId.get(messageId) ?? "") + text;
       this.foregroundAssistantByMessageId.set(messageId, next);
-      const nextTrimmed = next.trim();
+      const nextTrimmed = normalizeDedupeText(next);
       if (nextTrimmed) {
         this.foregroundAssistantTexts.add(nextTrimmed);
       }
     }
   }
 
-  async onForegroundTurnStarting(): Promise<void> {
-    this.stopIdleWatch();
-    this.clearCatchupGuard();
+  recordForegroundReasoningText(text: string): void {
+    const trimmed = normalizeDedupeText(text);
+    if (trimmed) {
+      this.foregroundReasoningTexts.add(trimmed);
+    }
+    this.currentForegroundReasoningBuffer += text;
+    const bufferTrimmed = normalizeDedupeText(this.currentForegroundReasoningBuffer);
+    if (bufferTrimmed) {
+      this.foregroundReasoningTexts.add(bufferTrimmed);
+    }
+  }
+
+  recordForegroundToolCall(callId: string): void {
+    this.currentForegroundReasoningBuffer = "";
+    if (callId) {
+      this.foregroundToolCallIds.add(callId);
+    }
+  }
+
+  private recordForegroundTimelineEvent(event: AgentStreamEvent): void {
+    if (event.type !== "timeline") {
+      return;
+    }
+    if (event.item.type === "assistant_message") {
+      this.recordForegroundAssistantText(event.item.text, event.item.messageId);
+    } else if (event.item.type === "reasoning") {
+      this.recordForegroundReasoningText(event.item.text);
+    } else if (event.item.type === "tool_call") {
+      this.recordForegroundToolCall(event.item.callId);
+    }
+  }
+
+  private clearForegroundTurnTracking(): void {
     this.foregroundAssistantByMessageId.clear();
+    this.foregroundCombinedAssistantText = "";
     this.foregroundAssistantTexts.clear();
+    this.currentForegroundReasoningBuffer = "";
+    this.foregroundReasoningTexts.clear();
+    this.foregroundToolCallIds.clear();
+  }
 
-    if (this.cursorSyncInFlight) {
-      await this.cursorSyncInFlight;
-    }
+  async onForegroundTurnStarting(): Promise<void> {
+    this.foregroundStarting = true;
+    try {
+      this.stopIdleWatch();
+      this.clearCatchupGuard();
 
-    const sessionId = this.host.getSessionId();
-    if (sessionId && !this.host.isClosed()) {
-      // Flush any autonomous steps that already landed on disk between poll ticks
-      // before opening the new foreground turn.
-      await this.pollOnce({ skipPostTurnSync: true });
-    }
-
-    if (this.activeAutonomousTurnId !== null) {
-      const canceledTurnId = this.activeAutonomousTurnId;
-      this.host.cancelAutonomousQuestionPermission?.();
-      try {
-        await this.host.cancelProviderSession();
-      } catch (error) {
-        this.host.logger.debug(
-          { err: error, turnId: canceledTurnId },
-          "Antigravity autonomous cancel during foreground preemption failed",
-        );
+      if (this.postForegroundAnchorInFlight) {
+        await this.postForegroundAnchorInFlight;
       }
-      if (this.activeAutonomousTurnId === canceledTurnId) {
-        this.synthesizeCanceledAutonomousToolCalls();
-        this.resetActiveAutonomousTurnState();
-        this.host.emitEvent({
-          type: "turn_canceled",
-          provider: this.host.provider,
-          reason: "Interrupted by foreground turn",
-          turnId: canceledTurnId,
-        });
-      }
-    }
 
-    this.foregroundStartStepIndex = this.cursorStepIndex;
+      this.clearForegroundTurnTracking();
+
+      if (this.cursorSyncInFlight) {
+        await this.cursorSyncInFlight;
+      }
+
+      const sessionId = this.host.getSessionId();
+      if (sessionId && !this.host.isClosed()) {
+        // Flush any autonomous steps that already landed on disk between poll ticks
+        // before opening the new foreground turn.
+        await this.pollOnce({ skipPostTurnSync: true });
+      }
+
+      if (this.activeAutonomousTurnId !== null) {
+        const canceledTurnId = this.activeAutonomousTurnId;
+        this.host.cancelAutonomousQuestionPermission?.();
+        try {
+          await this.host.cancelProviderSession();
+        } catch (error) {
+          this.host.logger.debug(
+            { err: error, turnId: canceledTurnId },
+            "Antigravity autonomous cancel during foreground preemption failed",
+          );
+        }
+        if (this.activeAutonomousTurnId === canceledTurnId) {
+          this.synthesizeCanceledAutonomousToolCalls();
+          this.resetActiveAutonomousTurnState();
+          this.host.emitEvent({
+            type: "turn_canceled",
+            provider: this.host.provider,
+            reason: "Interrupted by foreground turn",
+            turnId: canceledTurnId,
+          });
+        }
+      }
+
+      this.foregroundStartStepIndex = this.cursorStepIndex;
+    } finally {
+      this.foregroundStarting = false;
+    }
   }
 
   async prepareForegroundDispatch(): Promise<void> {
@@ -947,12 +1033,36 @@ export class AntigravityAutonomousMonitor {
     return false;
   }
 
-  onForegroundTurnSettled(): void {
+  onForegroundTurnSettled(
+    eventType: "turn_completed" | "turn_failed" | "turn_canceled" = "turn_completed",
+  ): void {
     this.flushAndDisarmCatchupGuard();
     if (this.host.isClosed()) {
+      this.clearForegroundTurnTracking();
       return;
     }
-    void this.anchorAfterForegroundAndWatch();
+
+    const previousAnchor = this.postForegroundAnchorInFlight;
+    const anchorTask = (async () => {
+      if (previousAnchor) {
+        await previousAnchor;
+      }
+      await this.anchorCursorAfterForeground(eventType);
+    })().finally(() => {
+      if (this.postForegroundAnchorInFlight === anchorTask) {
+        this.postForegroundAnchorInFlight = null;
+      }
+    });
+    this.postForegroundAnchorInFlight = anchorTask;
+    void this.startIdleWatchAfterAnchor(anchorTask);
+  }
+
+  private async startIdleWatchAfterAnchor(anchorTask: Promise<void>): Promise<void> {
+    await anchorTask;
+    if (!this.host.isClosed() && !this.host.isForegroundActive() && !this.foregroundStarting) {
+      this.startIdleWatch();
+      await this.pollOnce();
+    }
   }
 
   async interrupt(): Promise<boolean> {
@@ -1179,9 +1289,12 @@ export class AntigravityAutonomousMonitor {
     return syncTask;
   }
 
-  private async anchorAfterForegroundAndWatch(): Promise<void> {
+  private async anchorCursorAfterForeground(
+    eventType: "turn_completed" | "turn_failed" | "turn_canceled",
+  ): Promise<void> {
     const sessionId = this.host.getSessionId();
     if (!sessionId || this.host.isClosed() || this.host.isForegroundActive()) {
+      this.clearForegroundTurnTracking();
       return;
     }
 
@@ -1189,37 +1302,41 @@ export class AntigravityAutonomousMonitor {
     this.rebuildOpenBackgroundTasks(steps);
 
     if (steps.length > 0) {
-      const anchor = this.computePostForegroundAnchor(steps);
-      this.cursorStepIndex = anchor;
+      const anchor = this.computePostForegroundAnchor(steps, eventType);
+      this.cursorStepIndex = Math.max(this.cursorStepIndex, anchor);
       this.baselineInitialized = true;
     } else if (!this.baselineInitialized) {
       this.cursorStepIndex = -1;
       this.baselineInitialized = true;
     }
 
-    this.foregroundAssistantByMessageId.clear();
-    this.foregroundAssistantTexts.clear();
-
-    if (!this.host.isClosed() && !this.host.isForegroundActive()) {
-      this.startIdleWatch();
-      await this.pollOnce();
-    }
+    this.clearForegroundTurnTracking();
   }
 
   /**
    * Computes the baseline cursor after a foreground turn completes. If a fast
    * background task already wrote a trailing `<SYSTEM_MESSAGE>` step on disk
-   * right after the foreground turn's terminal `PLANNER_RESPONSE`, anchor just
-   * before that `<SYSTEM_MESSAGE>` so it is immediately projected as an
-   * autonomous turn instead of being skipped.
+   * strictly after the foreground turn's last emitted step, anchor just before
+   * that `<SYSTEM_MESSAGE>` so it is immediately projected as an autonomous
+   * turn instead of being skipped—while never rewinding across mid-turn
+   * stream interruptions, compactions, or mid-turn background wakeups whose
+   * follow-up steps were already streamed during the foreground turn.
    */
-  private computePostForegroundAnchor(steps: AntigravityTranscriptStep[]): number {
+  private computePostForegroundAnchor(
+    steps: AntigravityTranscriptStep[],
+    eventType: "turn_completed" | "turn_failed" | "turn_canceled",
+  ): number {
     const maxStepIndex = steps[steps.length - 1]!.step_index;
+    if (eventType !== "turn_completed") {
+      return Math.max(this.cursorStepIndex, maxStepIndex);
+    }
+
     const turnSteps = steps.filter((s) => s.step_index > this.foregroundStartStepIndex);
     if (turnSteps.length === 0) {
       return Math.max(this.cursorStepIndex, maxStepIndex);
     }
 
+    const lastConfirmedForegroundIdx = this.findLastConfirmedForegroundStepIndex(turnSteps);
     let seenForegroundTerminalPlanner = false;
     for (let i = 0; i < turnSteps.length; i += 1) {
       const step = turnSteps[i]!;
@@ -1232,26 +1349,101 @@ export class AntigravityAutonomousMonitor {
         continue;
       }
 
-      if (seenForegroundTerminalPlanner && step.source === "SYSTEM") {
-        // Check whether any subsequent PLANNER_RESPONSE after this SYSTEM step was
-        // already emitted during the foreground turn.
-        const subsequentPlanner = turnSteps
-          .slice(i + 1)
-          .find((s) => s.source === "MODEL" && s.type === "PLANNER_RESPONSE");
-        const alreadyEmittedInForeground =
-          subsequentPlanner?.content !== undefined &&
-          this.foregroundAssistantTexts.has(subsequentPlanner.content.trim());
-        if (!alreadyEmittedInForeground) {
-          return step.step_index - 1;
-        }
+      if (
+        seenForegroundTerminalPlanner &&
+        i > lastConfirmedForegroundIdx &&
+        isSystemWakeupStep(step)
+      ) {
+        return Math.max(this.cursorStepIndex, step.step_index - 1);
       }
     }
 
     return Math.max(this.cursorStepIndex, maxStepIndex);
   }
 
+  private findLastConfirmedForegroundStepIndex(
+    turnSteps: readonly AntigravityTranscriptStep[],
+  ): number {
+    const normCombinedAssistant = normalizeDedupeText(this.foregroundCombinedAssistantText);
+    let cumulativeToolCalls = 0;
+    let lastIdx = -1;
+
+    for (let i = 0; i < turnSteps.length; i += 1) {
+      const step = turnSteps[i]!;
+      if (step.source === "USER_EXPLICIT" || step.type === "USER_INPUT") {
+        lastIdx = i;
+        continue;
+      }
+      if (step.source !== "MODEL" || step.type !== "PLANNER_RESPONSE") {
+        continue;
+      }
+
+      const stepToolCalls = step.tool_calls ?? [];
+      cumulativeToolCalls += stepToolCalls.length;
+
+      if (this.isPlannerStepEmittedInForeground(step, cumulativeToolCalls, normCombinedAssistant)) {
+        const pairedEndIdx = this.findPairedGenericEndIndex(turnSteps, i, stepToolCalls.length);
+        lastIdx = Math.max(lastIdx, pairedEndIdx);
+      }
+    }
+    return lastIdx;
+  }
+
+  private isPlannerStepEmittedInForeground(
+    step: AntigravityTranscriptStep,
+    cumulativeToolCalls: number,
+    normCombinedAssistant: string,
+  ): boolean {
+    const normContent = step.content ? normalizeDedupeText(step.content) : "";
+    if (
+      normContent.length > 0 &&
+      (this.foregroundAssistantTexts.has(normContent) ||
+        (normContent.length >= 16 && normCombinedAssistant.endsWith(normContent)))
+    ) {
+      return true;
+    }
+
+    const normThinking = step.thinking ? normalizeDedupeText(step.thinking) : "";
+    if (normThinking.length > 0 && this.foregroundReasoningTexts.has(normThinking)) {
+      return true;
+    }
+
+    const stepToolCalls = step.tool_calls ?? [];
+    if (stepToolCalls.length === 0) {
+      return false;
+    }
+    if (cumulativeToolCalls <= this.foregroundToolCallIds.size) {
+      return true;
+    }
+    return stepToolCalls.some(
+      (tc) => typeof tc.id === "string" && this.foregroundToolCallIds.has(tc.id),
+    );
+  }
+
+  private findPairedGenericEndIndex(
+    turnSteps: readonly AntigravityTranscriptStep[],
+    plannerIdx: number,
+    toolCallCount: number,
+  ): number {
+    if (toolCallCount === 0) {
+      return plannerIdx;
+    }
+    let endIdx = plannerIdx;
+    let remainingResults = toolCallCount;
+    for (let j = plannerIdx + 1; j < turnSteps.length && remainingResults > 0; j += 1) {
+      const nextStep = turnSteps[j]!;
+      if (nextStep.type === "GENERIC") {
+        endIdx = j;
+        remainingResults -= 1;
+      } else if (nextStep.source === "MODEL" && nextStep.type === "PLANNER_RESPONSE") {
+        break;
+      }
+    }
+    return endIdx;
+  }
+
   private startIdleWatch(): void {
-    if (this.host.isClosed() || this.host.isForegroundActive()) {
+    if (this.host.isClosed() || this.host.isForegroundActive() || this.foregroundStarting) {
       return;
     }
     this.ensureFsWatcher();
@@ -1271,13 +1463,18 @@ export class AntigravityAutonomousMonitor {
   }
 
   private scheduleNextPoll(): void {
-    if (this.pollTimer !== null || this.host.isClosed() || this.host.isForegroundActive()) {
+    if (
+      this.pollTimer !== null ||
+      this.host.isClosed() ||
+      this.host.isForegroundActive() ||
+      this.foregroundStarting
+    ) {
       return;
     }
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       void this.pollOnce().finally(() => {
-        if (!this.host.isClosed() && !this.host.isForegroundActive()) {
+        if (!this.host.isClosed() && !this.host.isForegroundActive() && !this.foregroundStarting) {
           this.ensureFsWatcher();
           this.scheduleNextPoll();
         }
@@ -1418,7 +1615,7 @@ export class AntigravityAutonomousMonitor {
   ): boolean {
     return (
       !this.activeAutonomousTurnId &&
-      (wasActive || step.source === "MODEL" || step.source === "SYSTEM")
+      (wasActive || step.source === "MODEL" || isSystemWakeupStep(step))
     );
   }
 
@@ -1466,7 +1663,7 @@ export class AntigravityAutonomousMonitor {
     if (this.activeAutonomousTurnId !== null) {
       return this.activeAutonomousTurnId;
     }
-    if (step.source !== "SYSTEM" && step.source !== "MODEL") {
+    if (!isSystemWakeupStep(step) && step.source !== "MODEL") {
       return null;
     }
     const turnId = `autonomous-${randomUUID()}`;
@@ -1525,7 +1722,7 @@ export class AntigravityAutonomousMonitor {
     this.currentAutonomousUsage = accumulateStepUsage(this.currentAutonomousUsage, step);
 
     if (step.thinking && step.thinking.trim().length > 0) {
-      this.projectedReasoningTexts.add(step.thinking.trim());
+      this.projectedReasoningTexts.add(normalizeDedupeText(step.thinking));
       this.host.emitEvent({
         type: "timeline",
         provider: this.host.provider,
@@ -1540,7 +1737,7 @@ export class AntigravityAutonomousMonitor {
     const questionCalls = this.projectPlannerToolCalls(step, turnId);
 
     if (step.content && step.content.trim().length > 0) {
-      this.projectedAssistantTexts.add(step.content.trim());
+      this.projectedAssistantTexts.add(normalizeDedupeText(step.content));
       this.host.emitEvent({
         type: "timeline",
         provider: this.host.provider,
@@ -1772,16 +1969,192 @@ export class AntigravityAutonomousMonitor {
     this.catchupBufferedEvents = [];
     this.catchupGuardActive = false;
 
+    const fullAssistantByMessageId = buildBufferedAssistantByMessageId(buffered);
+    const skippedMessageIds = new Set<string>();
+    const consumedPrefixByMessageId = new Map<string, number>();
     let droppingStalePrefix = true;
-    for (const event of buffered) {
-      if (droppingStalePrefix && this.isDuplicateAutonomousReplayEvent(event)) {
-        continue;
+
+    for (let i = 0; i < buffered.length; i += 1) {
+      const event = buffered[i]!;
+      if (droppingStalePrefix) {
+        const decision = this.classifyBufferedCatchupEvent(
+          buffered,
+          i,
+          fullAssistantByMessageId,
+          skippedMessageIds,
+          consumedPrefixByMessageId,
+        );
+        i = decision.nextIndex;
+        if (decision.kind === "drop") {
+          continue;
+        }
+        droppingStalePrefix = false;
+        if (decision.kind === "emit_trimmed") {
+          this.recordForegroundTimelineEvent(decision.event);
+          this.host.emitEvent(decision.event);
+          continue;
+        }
       }
-      droppingStalePrefix = false;
+
+      this.recordForegroundTimelineEvent(event);
       this.host.emitEvent(event);
     }
 
     this.clearProjectedDedupeState();
+  }
+
+  private classifyBufferedCatchupEvent(
+    buffered: readonly AgentStreamEvent[],
+    index: number,
+    fullAssistantByMessageId: ReadonlyMap<string, string>,
+    skippedMessageIds: Set<string>,
+    consumedPrefixByMessageId: Map<string, number>,
+  ):
+    | { kind: "drop"; nextIndex: number }
+    | { kind: "emit_as_is"; nextIndex: number }
+    | { kind: "emit_trimmed"; nextIndex: number; event: AgentStreamEvent } {
+    const event = buffered[index]!;
+    if (event.type !== "timeline") {
+      return { kind: "emit_as_is", nextIndex: index };
+    }
+    if (event.item.type === "reasoning") {
+      const reasoningEnd = this.findStaleReasoningBlockEnd(buffered, index, event.item.text);
+      return reasoningEnd !== null
+        ? { kind: "drop", nextIndex: reasoningEnd }
+        : { kind: "emit_as_is", nextIndex: index };
+    }
+    if (event.item.type === "assistant_message") {
+      return this.classifyBufferedAssistantEvent(
+        event,
+        event.item,
+        index,
+        fullAssistantByMessageId,
+        skippedMessageIds,
+        consumedPrefixByMessageId,
+      );
+    }
+    return this.isDuplicateAutonomousReplayEvent(event)
+      ? { kind: "drop", nextIndex: index }
+      : { kind: "emit_as_is", nextIndex: index };
+  }
+
+  private findStaleReasoningBlockEnd(
+    buffered: readonly AgentStreamEvent[],
+    startIdx: number,
+    firstText: string,
+  ): number | null {
+    if (this.projectedReasoningTexts.has(normalizeDedupeText(firstText))) {
+      return startIdx;
+    }
+    let blockText = firstText;
+    let endIdx = startIdx;
+    while (endIdx + 1 < buffered.length) {
+      const next = buffered[endIdx + 1]!;
+      if (next.type !== "timeline" || next.item.type !== "reasoning") {
+        break;
+      }
+      blockText += next.item.text;
+      endIdx += 1;
+    }
+    return this.projectedReasoningTexts.has(normalizeDedupeText(blockText)) ? endIdx : null;
+  }
+
+  private classifyBufferedAssistantEvent(
+    event: Extract<AgentStreamEvent, { type: "timeline" }>,
+    item: Extract<AgentTimelineItem, { type: "assistant_message" }>,
+    index: number,
+    fullAssistantByMessageId: ReadonlyMap<string, string>,
+    skippedMessageIds: Set<string>,
+    consumedPrefixByMessageId: Map<string, number>,
+  ):
+    | { kind: "drop"; nextIndex: number }
+    | { kind: "emit_as_is"; nextIndex: number }
+    | { kind: "emit_trimmed"; nextIndex: number; event: AgentStreamEvent } {
+    const msgKey = item.messageId ?? "";
+    if (msgKey && skippedMessageIds.has(msgKey)) {
+      return { kind: "drop", nextIndex: index };
+    }
+    const fullText = fullAssistantByMessageId.get(msgKey) ?? item.text;
+    if (this.projectedAssistantTexts.has(normalizeDedupeText(fullText))) {
+      if (msgKey) {
+        skippedMessageIds.add(msgKey);
+      }
+      return { kind: "drop", nextIndex: index };
+    }
+    const stalePrefixCharLen = this.findStaleAssistantPrefixCharLength(fullText);
+    if (stalePrefixCharLen === null) {
+      return { kind: "emit_as_is", nextIndex: index };
+    }
+    const remainder = this.consumeStalePrefixFromChunk(
+      item.text,
+      msgKey,
+      stalePrefixCharLen,
+      consumedPrefixByMessageId,
+    );
+    if (!remainder) {
+      return { kind: "drop", nextIndex: index };
+    }
+    return {
+      kind: "emit_trimmed",
+      nextIndex: index,
+      event: {
+        ...event,
+        item: { ...item, text: remainder },
+      },
+    };
+  }
+
+  private findStaleAssistantPrefixCharLength(fullText: string): number | null {
+    let leadingWs = 0;
+    while (leadingWs < fullText.length && /\s/.test(fullText[leadingWs]!)) {
+      leadingWs += 1;
+    }
+    const trimmedLeading = fullText.slice(leadingWs);
+    let bestProjected: string | null = null;
+    for (const projected of this.projectedAssistantTexts) {
+      if (!projected) continue;
+      if (
+        normalizeDedupeText(trimmedLeading).startsWith(projected) &&
+        (bestProjected === null || projected.length > bestProjected.length)
+      ) {
+        bestProjected = projected;
+      }
+    }
+    if (!bestProjected) {
+      return null;
+    }
+    // Map normalized projected length back onto trimmedLeading accounting for CRLF
+    let normPos = 0;
+    let rawPos = leadingWs;
+    while (rawPos < fullText.length && normPos < bestProjected.length) {
+      if (fullText[rawPos] === "\r" && fullText[rawPos + 1] === "\n") {
+        rawPos += 2;
+        normPos += 1;
+      } else {
+        rawPos += 1;
+        normPos += 1;
+      }
+    }
+    while (rawPos < fullText.length && (fullText[rawPos] === "\r" || fullText[rawPos] === "\n")) {
+      rawPos += 1;
+    }
+    return rawPos;
+  }
+
+  private consumeStalePrefixFromChunk(
+    chunkText: string,
+    msgKey: string,
+    stalePrefixCharLen: number,
+    consumedByMsgId: Map<string, number>,
+  ): string {
+    const alreadyConsumed = consumedByMsgId.get(msgKey) ?? 0;
+    const remainingToDrop = Math.max(0, stalePrefixCharLen - alreadyConsumed);
+    if (remainingToDrop === 0) {
+      return chunkText;
+    }
+    const dropNow = Math.min(chunkText.length, remainingToDrop);
+    consumedByMsgId.set(msgKey, alreadyConsumed + dropNow);
+    return chunkText.slice(dropNow);
   }
 
   private clearCatchupGuard(): void {
@@ -1795,10 +2168,10 @@ export class AntigravityAutonomousMonitor {
       return false;
     }
     if (event.item.type === "assistant_message") {
-      return this.projectedAssistantTexts.has(event.item.text.trim());
+      return this.projectedAssistantTexts.has(normalizeDedupeText(event.item.text));
     }
     if (event.item.type === "reasoning") {
-      return this.projectedReasoningTexts.has(event.item.text.trim());
+      return this.projectedReasoningTexts.has(normalizeDedupeText(event.item.text));
     }
     if (event.item.type === "tool_call") {
       const title =

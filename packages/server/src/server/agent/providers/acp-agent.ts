@@ -3322,15 +3322,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       : events;
 
     for (const event of deliverable) {
-      if (
-        this.activeForegroundTurnId &&
-        event.type === "timeline" &&
-        event.item.type === "assistant_message"
-      ) {
-        this.antigravityAutonomous?.recordForegroundAssistantText(
-          event.item.text,
-          event.item.messageId,
-        );
+      if (this.activeForegroundTurnId && event.type === "timeline") {
+        if (event.item.type === "assistant_message") {
+          this.antigravityAutonomous?.recordForegroundAssistantText(
+            event.item.text,
+            event.item.messageId,
+          );
+        } else if (event.item.type === "reasoning") {
+          this.antigravityAutonomous?.recordForegroundReasoningText(event.item.text);
+        } else if (event.item.type === "tool_call") {
+          this.antigravityAutonomous?.recordForegroundToolCall(event.item.callId);
+        }
       }
       this.pushEvent(event);
     }
@@ -4452,22 +4454,26 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
-    // Failed and canceled turns clear every request in the manager. Answer the
-    // same set here so an outside-turn request cannot keep the provider blocked.
-    this.cancelPendingPermissions(
-      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
-    );
+    // Flush any pending catchup buffer before clearing activeForegroundTurnId and
+    // register post-foreground cursor anchoring BEFORE waking turn waiters or
+    // subscribers, so a synchronous follow-up startTurn() cannot poll stale Turn-1
+    // steps as a duplicate autonomous turn.
     this.activeForegroundTurnId = null;
     this.fallbackAssistantMessageId = null;
     this.activePrompt = null;
     // A steer is only deliverable inside the turn it was admitted to.
     this.pendingSteers.length = 0;
-    this.settleTurnWaiters();
     if (this.submittedUserMessageTurnId === event.turnId) {
       this.submittedUserMessageTurnId = null;
     }
+    this.antigravityAutonomous?.onForegroundTurnSettled(event.type);
+    // Failed and canceled turns clear every request in the manager. Answer the
+    // same set here so an outside-turn request cannot keep the provider blocked.
+    this.cancelPendingPermissions(
+      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
+    );
+    this.settleTurnWaiters();
     this.pushEvent(event);
-    this.antigravityAutonomous?.onForegroundTurnSettled();
   }
 
   private cancelPendingPermissions(
