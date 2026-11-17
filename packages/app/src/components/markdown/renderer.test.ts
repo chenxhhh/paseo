@@ -1228,7 +1228,7 @@ describe("GFM table cell HTML and header layout", () => {
     ]);
   });
 
-  it("keeps web table header cells on a single line so narrow trailing columns do not wrap vertically", () => {
+  it("keeps web table cells wide enough to read and wraps overlong words cleanly", () => {
     const { markdownStyle } = createMarkdownStyles(darkTheme, { blockGap: 16 });
     const styleInput = {
       ...markdownStyle,

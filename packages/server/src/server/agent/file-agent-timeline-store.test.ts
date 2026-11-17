@@ -153,8 +153,16 @@ describe("FileAgentTimelineStore", () => {
     const agentId = "99999999-9999-4999-8999-999999999999";
     const store = new FileAgentTimelineStore(dir);
     await store.bulkInsert(agentId, [
-      row(1, "Sec"),
-      row(2, "ond"),
+      {
+        seq: 1,
+        timestamp: "2026-01-01T00:00:01.000Z",
+        item: { type: "assistant_message", text: "Sec", messageId: "m-1" },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-01-01T00:00:02.000Z",
+        item: { type: "assistant_message", text: "ond", messageId: "m-1" },
+      },
       {
         seq: 3,
         timestamp: "2026-01-01T00:00:03.000Z",
@@ -163,6 +171,55 @@ describe("FileAgentTimelineStore", () => {
     ]);
 
     await expect(store.getLastAssistantMessage(agentId)).resolves.toBe("Second");
+  });
+
+  it("returns only the newest reply across turn and message boundaries", async () => {
+    const dir = await makeDir();
+    const agentId = "99999999-9999-4999-8999-999999999998";
+    const store = new FileAgentTimelineStore(dir);
+    await store.bulkInsert(agentId, [
+      row(1, "Earlier reply", { turnId: "turn-1" }),
+      {
+        seq: 2,
+        timestamp: "2026-01-01T00:00:02.000Z",
+        item: { type: "assistant_message", text: "[Auto-continue] abnormal end" },
+      },
+      {
+        seq: 3,
+        timestamp: "2026-01-01T00:00:03.000Z",
+        turnId: "turn-2",
+        item: { type: "assistant_message", text: "Newest ", messageId: "m-new" },
+      },
+      {
+        seq: 4,
+        timestamp: "2026-01-01T00:00:04.000Z",
+        turnId: "turn-2",
+        item: { type: "assistant_message", text: "reply.", messageId: "m-new" },
+      },
+    ]);
+
+    await expect(new FileAgentTimelineStore(dir).getLastAssistantMessage(agentId)).resolves.toBe(
+      "Newest reply.",
+    );
+
+    const noTurnIdAgent = "99999999-9999-4999-8999-999999999997";
+    await store.bulkInsert(noTurnIdAgent, [
+      row(1, "First message"),
+      {
+        seq: 2,
+        timestamp: "2026-01-01T00:00:02.000Z",
+        item: { type: "assistant_message", text: "Autonomous ", messageId: "m-auto" },
+      },
+      {
+        seq: 3,
+        timestamp: "2026-01-01T00:00:03.000Z",
+        item: { type: "assistant_message", text: "follow-up.", messageId: "m-auto" },
+      },
+    ]);
+
+    await expect(store.getLastAssistantMessage(noTurnIdAgent)).resolves.toBe(
+      "Autonomous follow-up.",
+    );
   });
 
   it("serves a projected tail fetch after a reload", async () => {

@@ -4498,15 +4498,15 @@ export class Session {
   ): Promise<void> {
     const logContext = { workspaceId, userStatus, requestId };
     this.sessionLogger.info(logContext, "session: workspace.user-status.set.request");
+    const nextUserStatus = userStatus === null ? null : userStatus.trim() || null;
     const emitResponse = (accepted: boolean, error: string | null) => {
       this.emit({
         type: "workspace.user-status.set.response",
-        payload: { requestId, workspaceId, accepted, userStatus, error },
+        payload: { requestId, workspaceId, accepted, userStatus: nextUserStatus, error },
       });
     };
 
     try {
-      const nextUserStatus = userStatus === null ? null : userStatus.trim() || null;
       const updatedAt = new Date().toISOString();
       const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
         ...existing,

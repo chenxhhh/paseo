@@ -437,7 +437,6 @@ export function SheetHeaderSubtitle({ text, testID }: { text: string; testID?: s
 export function SheetHeaderView({
   header,
   onClose,
-  showCloseButton = true,
   isMaximized,
   onToggleMaximize,
   testID,
@@ -445,7 +444,6 @@ export function SheetHeaderView({
 }: {
   header: SheetHeader;
   onClose: () => void;
-  showCloseButton?: boolean;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   testID?: string;
@@ -475,13 +473,7 @@ export function SheetHeaderView({
             <Text style={titleStyle} numberOfLines={1} testID={header.titleTestID}>
               {header.title}
             </Text>
-            {typeof header.subtitle === "string" || typeof header.subtitle === "number" ? (
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {header.subtitle}
-              </Text>
-            ) : (
-              header.subtitle
-            )}
+            {header.subtitle}
           </View>
           <View style={styles.headerTrailing}>
             {header.actions}
@@ -493,14 +485,12 @@ export function SheetHeaderView({
                 testID="sheet-header-maximize"
               />
             ) : null}
-            {showCloseButton ? (
-              <SheetHeaderIconButton
-                icon={X}
-                label={t("common.actions.close")}
-                onPress={onClose}
-                testID={closeTestID}
-              />
-            ) : null}
+            <SheetHeaderIconButton
+              icon={X}
+              label={t("common.actions.close")}
+              onPress={onClose}
+              testID={closeTestID}
+            />
           </View>
         </View>
       </IconButtonChromeProvider>
@@ -868,6 +858,9 @@ function useResizableSheet(input: {
     Boolean(readStoredSheetDimensions(resizeStorageKey)?.isMaximized),
   );
   const cardElementRef = useRef<HTMLElement | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
 
   useEffect(() => {
     if (!canResizeWeb || !resizeStorageKey) return;
@@ -892,6 +885,7 @@ function useResizableSheet(input: {
       }
       event.preventDefault();
       event.stopPropagation();
+      resizeCleanupRef.current?.();
       const rect = cardElementRef.current?.getBoundingClientRect();
       const fallbackWidth = desktopMaxWidth ?? 520;
       const fallbackHeight =
@@ -913,13 +907,17 @@ function useResizableSheet(input: {
         );
       };
 
-      const onPointerUp = () => {
+      const cleanup = () => {
         window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointerup", cleanup);
+        if (resizeCleanupRef.current === cleanup) {
+          resizeCleanupRef.current = null;
+        }
       };
 
+      resizeCleanupRef.current = cleanup;
       window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointerup", cleanup);
     },
     [canResizeWeb, customSize, desktopHeight, desktopMaxWidth, isMaximized],
   );

@@ -78,7 +78,7 @@ import {
 } from "@/composer/agent-controls/composer-control";
 import { useAgentControlItems } from "@/composer/agent-controls/control-items";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
-import { knotCliPermissionNotice, usesKnotCliPermissions } from "./with-permissions";
+import { knotCliPermissionNotice, resolveEffectiveOptionControls } from "./with-permissions";
 import { useComposerSheetBridge } from "@/composer/agent-controls/sheet-bridge";
 import { draftComposerAgent } from "@/composer/draft/composer-agent";
 import { agentComposer } from "@/composer/agent-composer";
@@ -418,17 +418,6 @@ function buildAgentProviderModels(
 
 function densityFolds(density: ComposerControlDensity): boolean {
   return resolveComposerControlPresentation(density).foldControls;
-}
-
-function resolveEffectiveOptionControls(
-  optionControls: ComposerOptionControls | undefined,
-  provider: ControlledAgentControlsProps["provider"],
-): ComposerOptionControls | undefined {
-  if (!optionControls || !usesKnotCliPermissions(provider)) return optionControls;
-  return {
-    ...optionControls,
-    controls: optionControls.controls.filter((control) => control.key !== "auto_accept"),
-  };
 }
 
 function buildFeatureControls(optionControls: ComposerOptionControls | undefined) {

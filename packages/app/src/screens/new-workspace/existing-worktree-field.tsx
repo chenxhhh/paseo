@@ -9,10 +9,6 @@ import {
   type ComboboxOption,
   type ComboboxProps,
 } from "@/components/ui/combobox";
-import {
-  getWorktreeSupportForHostProject,
-  type HostProjectListItem,
-} from "@/projects/host-projects";
 import type { Theme } from "@/styles/theme";
 import type { PickerCheckoutRequest } from "../new-workspace-picker-item";
 import type { ExistingWorktreePickerEntry } from "./existing-worktree-picker";
@@ -20,7 +16,6 @@ import { FieldTrigger, type FieldTriggerVariant } from "./form/field-trigger";
 import { branchIcon, folderGit2Icon, folderIcon } from "./form/icons";
 
 export type IsolationMode = "local" | "worktree" | "existing-worktree";
-export type PersistedIsolation = "local" | "worktree";
 
 export interface WorktreeFormControl {
   anchorRef: RefObject<View | null>;
@@ -124,11 +119,6 @@ export function resolveEffectiveIsolation(input: {
   return input.isolation;
 }
 
-export function persistIsolationPreference(value: IsolationMode): PersistedIsolation | null {
-  if (value === "existing-worktree") return null;
-  return value;
-}
-
 export function multiplicityWorkspaceSource(input: {
   isolation: IsolationMode;
   sourceDirectory: string;
@@ -176,14 +166,6 @@ export function existingWorktreePathForCreate(input: {
     throw new Error(input.chooseWorktreeMessage);
   }
   return input.selectedWorktree.worktreePath;
-}
-
-export function resolveNewWorkspaceWorktreeSupport(input: {
-  project: HostProjectListItem | null;
-  serverId: string;
-}): "supported" | "unsupported" | "unknown" {
-  if (!input.project) return "unsupported";
-  return getWorktreeSupportForHostProject({ project: input.project, serverId: input.serverId });
 }
 
 export function resetSelectionIfTargetChanged(input: {

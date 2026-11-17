@@ -1,10 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
+import type { AgentMessageDelivery } from "../agent/agent-messages/index.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { TaskService } from "./service.js";
 
@@ -383,6 +384,73 @@ describe("TaskService", () => {
 
       const all = await service.listTasks();
       expect(all).toHaveLength(2);
+    });
+  });
+
+  describe("agentMessages delivery routing", () => {
+    test("enqueues notifications without blocking flushNotifications on dispatched settlement", async () => {
+      const errorCalls: unknown[][] = [];
+      const logger = {
+        child: () => logger,
+        error: (...args: unknown[]) => errorCalls.push(args),
+        warn: () => undefined,
+      } as unknown as Logger;
+      const agents = new Map<string, TestAgentRecord>([
+        [OWNER, { labels: null, title: "Coordinator" }],
+        [CHILD, { labels: { [PARENT_AGENT_ID_LABEL]: OWNER }, title: "Worker" }],
+      ]);
+      const agentStorage = {
+        get: async (agentId: string) => {
+          const record = agents.get(agentId);
+          return record
+            ? {
+                title: record.title ?? agentId,
+                labels: record.labels,
+                archivedAt: record.archivedAt ?? null,
+              }
+            : null;
+        },
+      } as unknown as AgentStorage;
+      const agentManager = {
+        getAgent: (agentId: string) => (agents.has(agentId) ? { id: agentId } : null),
+      } as unknown as AgentManager;
+
+      let rejectFirst!: (error: Error) => void;
+      const dispatchedFirst = new Promise<never>((_, reject) => {
+        rejectFirst = reject;
+      });
+      const enqueue = vi.fn().mockReturnValue({
+        status: "queued" as const,
+        messageId: "msg-1",
+        dispatched: dispatchedFirst,
+      });
+      const agentMessages = { enqueue } as unknown as AgentMessageDelivery;
+
+      const service = new TaskService({
+        paseoHome: tempDir,
+        logger,
+        agentManager,
+        agentStorage,
+        agentMessages: () => agentMessages,
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+
+      await service.askParent({ askerAgentId: CHILD, question: "Queue check?" });
+      await service.flushNotifications();
+
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue).toHaveBeenCalledWith({
+        recipientId: OWNER,
+        source: { kind: "system-notification" },
+        prompt: expect.stringContaining("Queue check?"),
+        activeTurnBehavior: "steer",
+        unarchive: false,
+      });
+
+      rejectFirst(new Error("delivery closed"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(errorCalls).toHaveLength(1);
     });
   });
 });

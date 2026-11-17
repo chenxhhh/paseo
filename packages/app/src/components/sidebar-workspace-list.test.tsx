@@ -136,7 +136,8 @@ vi.mock("@/components/sidebar/sidebar-workspace-menu", () => {
     return undefined;
   }
   return {
-    ARCHIVE_BUTTON_SIZE: 18,
+    ARCHIVE_BUTTON_FOOTPRINT: 26,
+    SidebarWorkspaceArchiveButton: () => null,
     SidebarWorkspaceContextMenu: ({
       children,
       testID,
@@ -168,8 +169,18 @@ vi.mock("@/components/ui/context-menu", () => ({
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children?: React.ReactNode }) =>
     React.createElement("div", null, children),
-  DropdownMenuTrigger: ({ children }: { children?: React.ReactNode }) =>
-    React.createElement("div", null, children),
+  DropdownMenuTrigger: ({
+    children,
+  }: {
+    children?:
+      | React.ReactNode
+      | ((state: { hovered?: boolean; open?: boolean }) => React.ReactNode);
+  }) =>
+    React.createElement(
+      "div",
+      null,
+      typeof children === "function" ? children({ hovered: false, open: false }) : children,
+    ),
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
 }));

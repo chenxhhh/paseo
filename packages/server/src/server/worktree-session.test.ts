@@ -477,6 +477,162 @@ describe("create-agent worktree setup boundary", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("waits for deferred checkout and seeding before auto-naming, warming git data, and running monorepo setup", async () => {
+    const { tempDir, repoDir } = createGitRepo({
+      paseoConfig: { worktree: { checkout: "deferred" } },
+    });
+    const sourceDir = path.join(tempDir, "repo", "packages", "app");
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(path.join(sourceDir, "package.json"), "{}\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add subproject"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+
+    // Uncommitted subproject config must be seeded into packages/app after deferred checkout.
+    writeFileSync(
+      path.join(sourceDir, "paseo.json"),
+      JSON.stringify({
+        worktree: {
+          checkout: "deferred",
+          setup: [`node -e "require('fs').writeFileSync('setup-ran', 'ok')"`],
+        },
+      }),
+    );
+
+    const paseoHome = path.join(tempDir, ".paseo");
+    const emitted: SessionOutboundMessage[] = [];
+    const callOrder: string[] = [];
+    let warmSawPackageJson = false;
+    let setupPromise: Promise<void> | undefined;
+    let setupStarted = false;
+
+    try {
+      const created = await createPaseoWorktreeWorkflow(
+        {
+          paseoHome,
+          createPaseoWorktree: createPaseoWorktreeForTest({ paseoHome }),
+          warmWorkspaceGitData: async (workspace) => {
+            callOrder.push("warm");
+            warmSawPackageJson = existsSync(path.join(workspace.cwd, "package.json"));
+          },
+          autoNameWorkspaceBranchForFirstAgent: () => {
+            callOrder.push("autoname");
+          },
+          emitWorkspaceUpdateForWorkspaceId: async () => {},
+          cacheWorkspaceSetupSnapshot: () => {},
+          emit: (message) => emitted.push(message),
+          sessionLogger: createLogger(),
+          terminalManager: createTerminalManagerStub().manager,
+          serviceProxy: null,
+          scriptRuntimeStore: null,
+          getDaemonTcpPort: null,
+          getDaemonTcpHost: null,
+          onScriptsChanged: null,
+          startWorkspaceSetup: (_workspaceId, operation) => {
+            setupStarted = true;
+            setupPromise = operation(new AbortController().signal);
+          },
+        },
+        {
+          cwd: sourceDir,
+          worktreeSlug: "deferred-workflow",
+          firstAgentContext: { attachments: [], prompt: "fix tests" },
+          paseoHome,
+        },
+      );
+
+      expect(created.worktree.preparation).toBe("pending");
+      await expect.poll(() => setupStarted, { timeout: 10_000 }).toBe(true);
+      await setupPromise;
+
+      await expect.poll(() => callOrder, { timeout: 5_000 }).toEqual(["autoname", "warm"]);
+      expect(warmSawPackageJson).toBe(true);
+      expect(readFileSync(path.join(created.workspace.cwd, "setup-ran"), "utf8")).toBe("ok");
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          type: "workspace_setup_progress",
+          payload: expect.objectContaining({ status: "completed", error: null }),
+        }),
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("surfaces deferred missing-subproject error through workspace_setup_progress", async () => {
+    const { tempDir, repoDir } = createGitRepo({
+      paseoConfig: { worktree: { checkout: "deferred" } },
+    });
+    execFileSync("git", ["branch", "without-subproject"], { cwd: repoDir, stdio: "pipe" });
+    const sourceDir = path.join(tempDir, "repo", "packages", "app");
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(path.join(sourceDir, "package.json"), "{}\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add subproject"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+
+    const paseoHome = path.join(tempDir, ".paseo");
+    const emitted: SessionOutboundMessage[] = [];
+    const warmWorkspaceGitData = vi.fn(async () => {});
+    let setupPromise: Promise<void> | undefined;
+    let setupStarted = false;
+
+    try {
+      const created = await createPaseoWorktreeWorkflow(
+        {
+          paseoHome,
+          createPaseoWorktree: createPaseoWorktreeForTest({ paseoHome }),
+          warmWorkspaceGitData,
+          autoNameWorkspaceBranchForFirstAgent: () => {},
+          emitWorkspaceUpdateForWorkspaceId: async () => {},
+          cacheWorkspaceSetupSnapshot: () => {},
+          emit: (message) => emitted.push(message),
+          sessionLogger: createLogger(),
+          terminalManager: createTerminalManagerStub().manager,
+          serviceProxy: null,
+          scriptRuntimeStore: null,
+          getDaemonTcpPort: null,
+          getDaemonTcpHost: null,
+          onScriptsChanged: null,
+          startWorkspaceSetup: (_workspaceId, operation) => {
+            setupStarted = true;
+            setupPromise = operation(new AbortController().signal);
+          },
+        },
+        {
+          cwd: sourceDir,
+          action: "checkout",
+          refName: "without-subproject",
+          worktreeSlug: "deferred-missing-workflow",
+          paseoHome,
+        },
+      );
+
+      expect(created.worktree.preparation).toBe("pending");
+      await expect.poll(() => setupStarted, { timeout: 10_000 }).toBe(true);
+      await setupPromise;
+
+      expect(warmWorkspaceGitData).not.toHaveBeenCalled();
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          type: "workspace_setup_progress",
+          payload: expect.objectContaining({
+            status: "failed",
+            error: expect.stringContaining(
+              "Selected project directory is missing from the worktree",
+            ),
+          }),
+        }),
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 function createAgentStorageStub(): Pick<AgentStorage, "listAll"> {

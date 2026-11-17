@@ -4,7 +4,7 @@ Runs the unmodified official Knot CLI ACP implementation. Only the manager model
 
 ## Requirements
 
-- Node >=22; the existing Paseo checkout with `js-yaml` ^4.1.1 installed (root devDependency).
+- Node >=22 with `yaml` installed (`packages/server/package.json`).
 - Official Knot CLI v0.29.0 and its existing source YAML configuration.
 - Additional capabilities are loaded from a persistent local snapshot first; a valid snapshot means startup does not contact With desktop. On first use (or invalid/missing snapshot), desktop discovery is attempted and successful metadata is saved. Without either source, official metadata is retained with a warning that saved context choices may not restore.
 - Snapshots live under `~/.paseo/with-metadata/`, keyed by the absolute source YAML path. Version, source path and update time are stored alongside whitelisted model capability fields only. Credentials and full desktop settings are not stored. Account changes using the same YAML path require an explicit refresh; official model availability and authorization remain authoritative.

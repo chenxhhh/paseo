@@ -3,10 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
-const {
-  DesktopTransport,
-  discoverEndpoint,
-} = require("./desktop-transport.cjs");
+const { DesktopTransport, discoverEndpoint } = require("./desktop-transport.cjs");
 
 function modelsFrom(value) {
   const found = new Map();
@@ -24,45 +21,25 @@ function modelsFrom(value) {
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 function defaultCachePath(source) {
-  const key = createHash("sha256")
-    .update(path.resolve(source))
-    .digest("hex")
-    .slice(0, 16);
+  const key = createHash("sha256").update(path.resolve(source)).digest("hex").slice(0, 16);
   return path.join(os.homedir(), ".paseo", "with-metadata", `${key}.json`);
 }
 function sanitizeModels(models) {
-  if (!Array.isArray(models) || !models.length)
-    throw new Error("Empty model catalog");
+  if (!Array.isArray(models) || !models.length) throw new Error("Empty model catalog");
   const seen = new Set();
   return models.map((m) => {
-    if (
-      !m ||
-      typeof m.model_name !== "string" ||
-      !m.model_name ||
-      seen.has(m.model_name)
-    )
+    if (!m || typeof m.model_name !== "string" || !m.model_name || seen.has(m.model_name))
       throw new Error("Invalid or duplicate model ID");
     seen.add(m.model_name);
-    if (
-      m.is_support_thinking !== undefined &&
-      typeof m.is_support_thinking !== "boolean"
-    )
+    if (m.is_support_thinking !== undefined && typeof m.is_support_thinking !== "boolean")
       throw new Error("Invalid thinking capability");
     const contexts = m.max_context_token_list ?? [];
     const efforts = m.reasoning_effort ?? [];
-    if (
-      !Array.isArray(contexts) ||
-      contexts.some((n) => !Number.isSafeInteger(n) || n <= 0)
-    )
+    if (!Array.isArray(contexts) || contexts.some((n) => !Number.isSafeInteger(n) || n <= 0))
       throw new Error("Invalid context options");
     if (
       !Array.isArray(efforts) ||
-      efforts.some(
-        (e) =>
-          !e ||
-          typeof e.name !== "string" ||
-          !/^[a-z0-9_-]{1,64}$/i.test(e.name),
-      )
+      efforts.some((e) => !e || typeof e.name !== "string" || !/^[a-z0-9_-]{1,64}$/i.test(e.name))
     )
       throw new Error("Invalid reasoning options");
     return {
@@ -73,13 +50,9 @@ function sanitizeModels(models) {
       max_context_token_list: [...new Set(contexts)],
       reasoning_effort: efforts.map((e) => ({
         name: e.name,
-        ...(typeof e.display_name === "string"
-          ? { display_name: e.display_name }
-          : {}),
+        ...(typeof e.display_name === "string" ? { display_name: e.display_name } : {}),
         ...(typeof e.tip === "string" ? { tip: e.tip } : {}),
-        ...(typeof e.default_option === "boolean"
-          ? { default_option: e.default_option }
-          : {}),
+        ...(typeof e.default_option === "boolean" ? { default_option: e.default_option } : {}),
       })),
     };
   });
@@ -95,8 +68,7 @@ async function fetchDesktopModels() {
   }
 }
 function readSnapshot(cachePath, source) {
-  if (fs.statSync(cachePath).size > 4 * 1024 * 1024)
-    throw new Error("Snapshot too large");
+  if (fs.statSync(cachePath).size > 4 * 1024 * 1024) throw new Error("Snapshot too large");
   const data = JSON.parse(fs.readFileSync(cachePath, "utf8"));
   if (
     data.version !== 1 ||

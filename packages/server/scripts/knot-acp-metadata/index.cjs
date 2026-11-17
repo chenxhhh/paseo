@@ -5,7 +5,7 @@ const os = require("node:os");
 const { spawn, execFileSync } = require("node:child_process");
 const { Transform } = require("node:stream");
 const { StringDecoder } = require("node:string_decoder");
-const yaml = require("js-yaml");
+const yaml = require("yaml");
 const { startProxy } = require("./proxy.cjs");
 const { cleanupStaleRuntimeDirs, writeOwnerPid } = require("./stale-cleanup.cjs");
 const { loadCatalog } = require("./catalog-cache.cjs");
@@ -135,7 +135,7 @@ async function launch(opts) {
   const onEvent = (e) => {
     if (audit.events.length < 1000) audit.events.push(e);
   };
-  const config = yaml.load(fs.readFileSync(opts["--config"], "utf8"));
+  const config = yaml.parse(fs.readFileSync(opts["--config"], "utf8"));
   if (!config?.manager?.server_url) throw new Error("Source config has no manager.server_url");
   if (!fs.existsSync(opts["--cli"])) throw new Error("CLI executable not found");
   const catalog = await loadCatalog({
@@ -277,7 +277,7 @@ async function launch(opts) {
       });
     }
     const temporary = path.join(dir, "config.yaml");
-    fs.writeFileSync(temporary, yaml.dump(config, { noRefs: true }), { mode: 0o600 });
+    fs.writeFileSync(temporary, yaml.stringify(config), { mode: 0o600 });
     // Tap the client->CLI stream (pure passthrough) to learn which JSON-RPC
     // ids belong to session/new requests; the matching response then reveals
     // this session's registry id for the post-create mirror.

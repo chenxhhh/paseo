@@ -981,7 +981,7 @@ function StatusWorkspaceRowInnerContent({
                   />
                 ) : null}
               </SidebarWorkspaceRowContent>
-              <WorkspaceAgentRows agents={workspace.activeAgents} />
+              <WorkspaceAgentRows agents={workspace.activeAgents} backdrop={backdrop} />
             </SidebarWorkspaceContextMenu>
           </View>
         );

@@ -970,6 +970,78 @@ test("reseeds durable timeline rows when a server-side-history session resumes",
   }
 });
 
+test("resumed durable assistant-only timeline does not double-count last message and non-durable agents skip store reads", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-durable-last-msg-"));
+  const store = new FileAgentTimelineStore(join(workdir, "timeline-rows"));
+  const durableReadSpy = vi.spyOn(store, "getLastAssistantMessage");
+  const durableLastItemSpy = vi.spyOn(store, "getLastItem");
+  const makeClient = (durableTimeline: boolean) =>
+    new (class extends TestAgentClient {
+      override readonly durableTimeline = durableTimeline;
+
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new DurableTimelineTestSession(config);
+      }
+
+      override async resumeSession(
+        _handle: AgentPersistenceHandle,
+        config?: Partial<AgentSessionConfig>,
+      ): Promise<AgentSession> {
+        return new DurableTimelineTestSession({
+          provider: this.provider,
+          cwd: config?.cwd ?? workdir,
+        });
+      }
+    })(durableTimeline ? "codex" : "claude");
+
+  const agentId = "dddddddd-dddd-4ddd-8ddd-ddddddddddde";
+  const firstManager = new AgentManager({
+    clients: { codex: makeClient(true), claude: makeClient(false) },
+    durableTimelineStore: store,
+    logger,
+  });
+  try {
+    await firstManager.createAgent({ provider: "codex", cwd: workdir }, agentId, {});
+    await firstManager.appendTimelineItem(agentId, {
+      type: "assistant_message",
+      text: "Only assistant reply",
+      messageId: "m-only",
+    });
+    await firstManager.flush();
+  } finally {
+    await firstManager.closeAgent(agentId).catch(() => undefined);
+  }
+
+  const secondManager = new AgentManager({
+    clients: { codex: makeClient(true), claude: makeClient(false) },
+    durableTimelineStore: store,
+    logger,
+  });
+  try {
+    await secondManager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "native-only", nativeHandle: "native-only" },
+      { cwd: workdir },
+      agentId,
+    );
+    expect(await secondManager.getLastAssistantMessage(agentId)).toBe("Only assistant reply");
+
+    const nonDurable = await secondManager.createAgent(
+      { provider: "claude", cwd: workdir },
+      undefined,
+      {},
+    );
+    durableReadSpy.mockClear();
+    durableLastItemSpy.mockClear();
+    expect(await secondManager.getLastAssistantMessage(nonDurable.id)).toBeNull();
+    expect(durableReadSpy).not.toHaveBeenCalled();
+    expect(durableLastItemSpy).not.toHaveBeenCalled();
+    await secondManager.closeAgent(nonDurable.id).catch(() => undefined);
+  } finally {
+    await secondManager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("refreshing an agent replaces the injected timeline store instead of appending a second copy", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-rehydrate-"));
   const store = new RecordingTimelineStore();

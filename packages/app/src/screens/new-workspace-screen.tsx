@@ -134,10 +134,8 @@ import {
   handOffDraftMetadata,
 } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
-import {
-  buildWorkspaceDraftAgentConfig,
-  resolveWorkspaceCreationIdempotencyKey,
-} from "./workspace/workspace-draft-agent-config";
+import { buildWorkspaceDraftAgentConfig } from "./workspace/workspace-draft-agent-config";
+import { draftCreationKey } from "@/composer/draft/creation-key";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -370,13 +368,10 @@ async function createMultiplicityWorkspace(input: {
         },
       }
     : input.agent;
-  const idempotencyKey = resolveWorkspaceCreationIdempotencyKey({
-    draftId: input.idempotencyKey,
-    request: {
-      source,
-      ...(firstAgentContext ? { firstAgentContext } : {}),
-      ...(agent ? { agent } : {}),
-    },
+  const idempotencyKey = draftCreationKey(input.idempotencyKey, {
+    source,
+    ...(firstAgentContext ? { firstAgentContext } : {}),
+    ...(agent ? { agent } : {}),
   });
   const payload = await input.client.createWorkspace({
     idempotencyKey,

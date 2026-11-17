@@ -10,7 +10,12 @@ import {
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink } from "lucide-react-native";
-import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import {
+  AdaptiveModalSheet,
+  SheetHeaderIconButton,
+  SheetHeaderSubtitle,
+  type SheetHeader,
+} from "@/components/adaptive-modal-sheet";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -21,6 +26,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
 import { useScheduleRuns } from "@/hooks/use-schedule-runs";
+import { density, densityIconProps } from "@/styles/density";
 import { settingsStyles } from "@/styles/settings";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { resolveScheduleTitle } from "@/utils/schedule-format";
@@ -45,12 +51,11 @@ import {
 
 // Themed lucide wrappers — module-scope so only the icon re-renders on theme
 // change (never call useUnistyles in render). See docs/unistyles.md.
-const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedCopy = withUnistyles(Copy);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const externalLinkIconProps = densityIconProps("sm", mutedColorMapping);
 
 // Runs have no server-side cap on output length; truncate
 // before handing the text to the markdown renderer to bound render cost.
@@ -154,15 +159,6 @@ function OpenScheduleRunsSheet({
       .catch(() => toast.error("Copy failed"));
   }, [detailRun, toast]);
 
-  const copyButtonStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType) => [
-      styles.headerIconButton,
-      (Boolean(hovered) || pressed) && styles.headerIconButtonHovered,
-      detailRun?.output ? null : styles.headerIconButtonDisabled,
-    ],
-    [detailRun],
-  );
-
   const navRuns = useMemo(
     () => (result.status === "loaded" ? filterScheduleRuns(result.runs, statusFilter) : []),
     [result, statusFilter],
@@ -190,24 +186,6 @@ function OpenScheduleRunsSheet({
     }
   }, [nextRunId]);
 
-  const prevButtonStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType) => [
-      styles.headerIconButton,
-      (Boolean(hovered) || pressed) && styles.headerIconButtonHovered,
-      prevRunId ? null : styles.headerIconButtonDisabled,
-    ],
-    [prevRunId],
-  );
-
-  const nextButtonStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType) => [
-      styles.headerIconButton,
-      (Boolean(hovered) || pressed) && styles.headerIconButtonHovered,
-      nextRunId ? null : styles.headerIconButtonDisabled,
-    ],
-    [nextRunId],
-  );
-
   // Rerender time-dependent labels (elapsed running time, "latest X ago")
   // whenever fresh run data arrives — the query polls every 5s while a run is
   // in flight. The dep is the result identity, not a value read inside.
@@ -215,53 +193,42 @@ function OpenScheduleRunsSheet({
   const now = useMemo(() => Date.now(), [result]);
 
   const header = useMemo<SheetHeader>(() => {
+    const titleText = resolveScheduleTitle(schedule);
     if (view.kind === "detail") {
       return {
         title: "Run output",
-        subtitle: resolveScheduleTitle(schedule),
+        subtitle: <SheetHeaderSubtitle text={titleText} />,
         back: { onPress: handleBack, label: "Run history" },
         actions: (
           <View style={styles.detailHeaderActions}>
             {navRuns.length > 1 && currentRunIndex >= 0 ? (
               <View style={styles.runNavGroup}>
-                <PressHighlight
+                <SheetHeaderIconButton
+                  icon={ChevronLeft}
+                  label="Newer run"
                   onPress={handlePrevRun}
                   disabled={!prevRunId}
-                  hitSlop={6}
-                  style={prevButtonStyle}
-                  accessibilityRole="button"
-                  accessibilityLabel="Newer run"
                   testID="schedule-runs-prev"
-                >
-                  <ThemedChevronLeft size={16} uniProps={mutedColorMapping} />
-                </PressHighlight>
+                />
                 <Text
                   style={styles.runNavCounter}
                 >{`${currentRunIndex + 1}/${navRuns.length}`}</Text>
-                <PressHighlight
+                <SheetHeaderIconButton
+                  icon={ChevronRight}
+                  label="Older run"
                   onPress={handleNextRun}
                   disabled={!nextRunId}
-                  hitSlop={6}
-                  style={nextButtonStyle}
-                  accessibilityRole="button"
-                  accessibilityLabel="Older run"
                   testID="schedule-runs-next"
-                >
-                  <ThemedChevronRight size={16} uniProps={mutedColorMapping} />
-                </PressHighlight>
+                />
               </View>
             ) : null}
-            <PressHighlight
+            <SheetHeaderIconButton
+              icon={Copy}
+              label="Copy run output"
               onPress={handleCopy}
               disabled={!detailRun?.output}
-              hitSlop={8}
-              style={copyButtonStyle}
-              accessibilityRole="button"
-              accessibilityLabel="Copy run output"
               testID="schedule-runs-copy"
-            >
-              <ThemedCopy size={16} uniProps={mutedColorMapping} />
-            </PressHighlight>
+            />
           </View>
         ),
       };
@@ -272,12 +239,11 @@ function OpenScheduleRunsSheet({
         : null;
     return {
       title: "Run history",
-      subtitle: runsLabel
-        ? `${resolveScheduleTitle(schedule)} · ${runsLabel}`
-        : resolveScheduleTitle(schedule),
+      subtitle: (
+        <SheetHeaderSubtitle text={runsLabel ? `${titleText} · ${runsLabel}` : titleText} />
+      ),
     };
   }, [
-    copyButtonStyle,
     currentRunIndex,
     detailRun,
     handleBack,
@@ -285,10 +251,8 @@ function OpenScheduleRunsSheet({
     handleNextRun,
     handlePrevRun,
     navRuns.length,
-    nextButtonStyle,
     nextRunId,
     now,
-    prevButtonStyle,
     prevRunId,
     result,
     schedule,
@@ -614,24 +578,18 @@ function OpenRunAgentButton({
     },
     [router, run.agentId, run.workspaceId, serverId],
   );
-  const buttonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.agentButton,
-      pressed && styles.agentButtonPressed,
-    ],
-    [],
-  );
 
   return (
     <PressHighlight
       onPress={handlePress}
       hitSlop={8}
-      style={buttonStyle}
+      style={styles.agentButton}
+      highlightStyle={styles.agentButtonPressed}
       accessibilityRole={isNative ? "button" : undefined}
       accessibilityLabel="Open agent"
       testID={`schedule-run-open-agent-${run.id}`}
     >
-      <ThemedExternalLink size={14} uniProps={mutedColorMapping} />
+      <ThemedExternalLink uniProps={externalLinkIconProps} />
     </PressHighlight>
   );
 }
@@ -807,27 +765,14 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   agentButton: {
-    width: 28,
-    height: 28,
+    width: density.iconButton,
+    height: density.iconButton,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },
   agentButtonPressed: {
     backgroundColor: theme.colors.surface2,
-  },
-  headerIconButton: {
-    width: 28,
-    height: 28,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  headerIconButtonHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  headerIconButtonDisabled: {
-    opacity: 0.4,
   },
   detailHeaderActions: {
     flexDirection: "row",

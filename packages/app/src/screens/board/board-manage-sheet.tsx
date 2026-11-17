@@ -8,6 +8,7 @@ import type { WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { Theme } from "@/styles/theme";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
+import { Button } from "@/components/ui/button";
 import { WorkspaceLabelSwatchRow } from "@/workspace-labels/swatch";
 import { useWorkspaceStatusStore } from "@/stores/workspace-status-store";
 import {
@@ -15,15 +16,9 @@ import {
   type WorkspaceStatusDefinition,
 } from "@/utils/workspace-statuses";
 
-const ThemedArrowLeft = withUnistyles(ArrowLeft);
-const ThemedArrowRight = withUnistyles(ArrowRight);
-const ThemedCheck = withUnistyles(Check);
 const ThemedPencil = withUnistyles(Pencil);
-const ThemedPlus = withUnistyles(Plus);
-const ThemedTrash2 = withUnistyles(Trash2);
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const accentIconMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
 
 /**
  * The board's column manager: the status catalog as one sheet. Rename, recolour,
@@ -98,14 +93,17 @@ export function BoardManageSheet({
               onRemove={removeStatus}
             />
           ))}
-          <PressHighlight style={styles.addButton} onPress={openCreating} testID="board-manage-add">
-            <ThemedPlus size={14} uniProps={mutedIconMapping} />
-            <Text style={styles.addButtonText}>{t("workspaceStatus.manage.add")}</Text>
-          </PressHighlight>
-          <PressHighlight style={styles.doneButton} onPress={onClose} testID="board-manage-done">
-            <ThemedCheck size={14} uniProps={accentIconMapping} />
-            <Text style={styles.doneButtonText}>{t("workspaceStatus.manage.done")}</Text>
-          </PressHighlight>
+          <Button
+            variant="outline"
+            leftIcon={Plus}
+            onPress={openCreating}
+            testID="board-manage-add"
+          >
+            {t("workspaceStatus.manage.add")}
+          </Button>
+          <Button variant="default" leftIcon={Check} onPress={onClose} testID="board-manage-done">
+            {t("workspaceStatus.manage.done")}
+          </Button>
         </View>
       </AdaptiveModalSheet>
       <AdaptiveRenameModal
@@ -184,33 +182,33 @@ function ManageStatusRow({
           />
         </View>
         <View style={styles.statusRowActions}>
-          <PressHighlight
-            hitSlop={6}
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={ArrowLeft}
             disabled={index === 0}
             onPress={moveLeft}
             accessibilityLabel={t("workspaceStatus.manage.moveLeft")}
             testID={`board-manage-left-${status.id}`}
-          >
-            <ThemedArrowLeft size={14} uniProps={index === 0 ? undefined : mutedIconMapping} />
-          </PressHighlight>
-          <PressHighlight
-            hitSlop={6}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={ArrowRight}
             disabled={isLast}
             onPress={moveRight}
             accessibilityLabel={t("workspaceStatus.manage.moveRight")}
             testID={`board-manage-right-${status.id}`}
-          >
-            <ThemedArrowRight size={14} uniProps={isLast ? undefined : mutedIconMapping} />
-          </PressHighlight>
-          <PressHighlight
-            hitSlop={6}
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={Trash2}
             disabled={!canRemove}
             onPress={remove}
             accessibilityLabel={t("workspaceStatus.manage.remove")}
             testID={`board-manage-remove-${status.id}`}
-          >
-            <ThemedTrash2 size={14} uniProps={canRemove ? mutedIconMapping : undefined} />
-          </PressHighlight>
+          />
         </View>
       </View>
       <AdaptiveRenameModal
@@ -257,32 +255,7 @@ const styles = StyleSheet.create((theme) => ({
   statusRowActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: theme.spacing[1],
     flexShrink: 0,
-  },
-  addButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1.5],
-    paddingVertical: theme.spacing[1.5],
-    borderRadius: theme.borderRadius.md,
-  },
-  addButtonText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-  doneButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[1.5],
-    paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.accent,
-  },
-  doneButtonText: {
-    color: theme.colors.accentForeground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
   },
 }));

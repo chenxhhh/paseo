@@ -8,7 +8,7 @@ import { z } from "zod";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection, continuesAssistantMessage } from "./timeline-projection.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -175,12 +175,12 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     const rows = await this.load(agentId);
     const chunks: string[] = [];
     for (let index = rows.length - 1; index >= 0; index -= 1) {
-      const item = rows[index]!.item;
-      if (item.type !== "assistant_message") {
-        if (chunks.length > 0) break;
-        continue;
+      const current = rows[index]!;
+      if (chunks.length > 0 && !continuesAssistantMessage(current, rows[index + 1]!)) {
+        break;
       }
-      chunks.push(item.text);
+      if (current.item.type !== "assistant_message") continue;
+      chunks.push(current.item.text);
     }
     return chunks.length > 0 ? chunks.toReversed().join("") : null;
   }

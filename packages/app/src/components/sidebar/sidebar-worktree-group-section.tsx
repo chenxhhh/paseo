@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type MutableRefObject, type ReactElement } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { type GestureType } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -54,12 +54,8 @@ function WorktreeGroupHeader({
   const [isHovered, setIsHovered] = useState(false);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
   const handleHoverOut = useCallback(() => setIsHovered(false), []);
-  const rowStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.worktreeGroupRow,
-      isHovered && styles.worktreeGroupRowHovered,
-      pressed && styles.worktreeGroupRowPressed,
-    ],
+  const rowStyle = useMemo(
+    () => [styles.worktreeGroupRow, isHovered && styles.worktreeGroupRowHovered],
     [isHovered],
   );
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
@@ -73,6 +69,7 @@ function WorktreeGroupHeader({
         accessibilityLabel={`${group.label} group`}
         accessibilityState={accessibilityState}
         style={rowStyle}
+        highlightStyle={styles.worktreeGroupRowPressed}
         onPress={onToggle}
         testID={`sidebar-worktree-group-${group.key}`}
       >
@@ -99,8 +96,10 @@ function WorktreeGroupHeader({
 export function WorktreeGroupSection({
   group,
   collapsed,
+  manualSort,
   onToggleWorktreeGroupCollapsed,
   renderItem,
+  renderStaticItem,
   onDragEnd,
   extraData,
   selection = null,
@@ -111,8 +110,10 @@ export function WorktreeGroupSection({
 }: {
   group: SidebarWorkspaceSubgroup;
   collapsed: boolean;
+  manualSort: boolean;
   onToggleWorktreeGroupCollapsed: (key: string) => void;
   renderItem: (info: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => ReactElement;
+  renderStaticItem: (item: SidebarWorkspacePlacement) => ReactElement;
   onDragEnd: (workspaces: SidebarWorkspacePlacement[]) => void;
   extraData: string;
   selection?: ActiveWorkspaceSelection | null;
@@ -144,20 +145,29 @@ export function WorktreeGroupSection({
       <WorktreeGroupHeader group={group} collapsed={collapsed} onToggle={handleToggleCollapsed} />
       {collapsed ? null : (
         <>
-          <DraggableList
-            testID={`sidebar-worktree-group-rows-${group.key}`}
-            data={displayedItems}
-            keyExtractor={workspaceKeyExtractor}
-            renderItem={renderItem}
-            onDragEnd={onDragEnd}
-            extraData={extraData}
-            scrollEnabled={false}
-            useDragHandle
-            nestable={useNestable}
-            simultaneousGestureRef={parentGestureRef}
-            gestureHostPresented={dragGestureHostPresented}
-            containerStyle={styles.workspaceListContainer}
-          />
+          {manualSort ? (
+            <DraggableList
+              testID={`sidebar-worktree-group-rows-${group.key}`}
+              data={displayedItems}
+              keyExtractor={workspaceKeyExtractor}
+              renderItem={renderItem}
+              onDragEnd={onDragEnd}
+              extraData={extraData}
+              scrollEnabled={false}
+              useDragHandle
+              nestable={useNestable}
+              simultaneousGestureRef={parentGestureRef}
+              gestureHostPresented={dragGestureHostPresented}
+              containerStyle={styles.workspaceListContainer}
+            />
+          ) : (
+            <View
+              testID={`sidebar-worktree-group-rows-${group.key}`}
+              style={styles.workspaceListContainer}
+            >
+              {displayedItems.map((item) => renderStaticItem(item))}
+            </View>
+          )}
           {canToggle ? (
             <SidebarGroupToggleRow
               expanded={expanded}

@@ -865,3 +865,47 @@ test("a command with an explicit mode waits for turn end without an out-of-band 
   expect(parseAgentMessages(String(dispatched[0]!.prompt))![0]!.text).toBe("/handled");
   await delivery.close();
 });
+
+test("system-notification messages queue behind a running turn and wrap in paseo-system", async () => {
+  const clock = createClock();
+  let running = true;
+  let wake!: (recipientId: string) => void;
+  const dispatched: Array<{ prompt: AgentPromptInput; idleOnly: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      dispatched.push({ prompt: request.prompt, idleOnly: request.idleOnly });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const receipt = delivery.enqueue({
+    recipientId: "parent",
+    prompt: "Child question body",
+    source: { kind: "system-notification" },
+    activeTurnBehavior: "steer",
+    unarchive: false,
+  });
+  clock.advance(2000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(dispatched).toEqual([]);
+  expect(delivery.hasPending("parent")).toBe(true);
+
+  running = false;
+  wake("parent");
+  await receipt.dispatched;
+  expect(dispatched).toEqual([
+    {
+      prompt: "<paseo-system>\nChild question body\n</paseo-system>",
+      idleOnly: true,
+    },
+  ]);
+  await delivery.close();
+});

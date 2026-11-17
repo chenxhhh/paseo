@@ -4,11 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const {
-  loadCatalog,
-  readSnapshot,
-  sanitizeModels,
-} = require("./catalog-cache.cjs");
+const { loadCatalog, readSnapshot, sanitizeModels } = require("./catalog-cache.cjs");
 const { mergeCatalog } = require("./proxy.cjs");
 const models = [
   {
@@ -31,10 +27,7 @@ function setup(t) {
 test("first load persists whitelisted capabilities; next load never calls desktop", async (t) => {
   const opts = setup(t);
   assert.equal((await loadCatalog(opts)).persisted, true);
-  assert.equal(
-    fs.readFileSync(opts.cachePath, "utf8").includes("must-not-persist"),
-    false,
-  );
+  assert.equal(fs.readFileSync(opts.cachePath, "utf8").includes("must-not-persist"), false);
   const result = await loadCatalog({
     ...opts,
     fetchModels: () => {
@@ -48,10 +41,7 @@ test("first load persists whitelisted capabilities; next load never calls deskto
     result.models,
     ["ext-glm-5.3"],
   );
-  assert.deepEqual(
-    merged.catalog.data.models[0].infos.context,
-    [200000, 1000000],
-  );
+  assert.deepEqual(merged.catalog.data.models[0].infos.context, [200000, 1000000]);
 });
 test("failed and empty refresh leave snapshot byte-for-byte unchanged", async (t) => {
   const opts = setup(t);
@@ -85,22 +75,13 @@ test("old snapshot is retained without contacting desktop", async (t) => {
 test("explicit refresh replaces a valid snapshot", async (t) => {
   const opts = setup(t);
   await loadCatalog({ ...opts, now: 0 });
-  assert.equal(
-    (await loadCatalog({ ...opts, refresh: true, now: 1000 })).persisted,
-    true,
-  );
-  assert.equal(
-    readSnapshot(opts.cachePath, opts.source).updatedAt,
-    new Date(1000).toISOString(),
-  );
+  assert.equal((await loadCatalog({ ...opts, refresh: true, now: 1000 })).persisted, true);
+  assert.equal(readSnapshot(opts.cachePath, opts.source).updatedAt, new Date(1000).toISOString());
 });
 test("corrupt or foreign snapshot does not supply capabilities", async (t) => {
   const opts = setup(t);
   fs.writeFileSync(opts.cachePath, "broken");
-  assert.equal(
-    (await loadCatalog({ ...opts, fetchModels: async () => [] })).source,
-    "official",
-  );
+  assert.equal((await loadCatalog({ ...opts, fetchModels: async () => [] })).source, "official");
   await loadCatalog(opts);
   assert.equal(
     (
@@ -114,14 +95,10 @@ test("corrupt or foreign snapshot does not supply capabilities", async (t) => {
   );
 });
 test("invalid capability data is rejected", () => {
-  assert.throws(() =>
-    sanitizeModels([{ ...models[0], max_context_token_list: [-1] }]),
-  );
+  assert.throws(() => sanitizeModels([{ ...models[0], max_context_token_list: [-1] }]));
   assert.throws(() => sanitizeModels([models[0], models[0]]));
   assert.throws(() =>
-    sanitizeModels([
-      { ...models[0], reasoning_effort: [{ name: "bad option" }] },
-    ]),
+    sanitizeModels([{ ...models[0], reasoning_effort: [{ name: "bad option" }] }]),
   );
 });
 test("persistence failure keeps fetched capabilities usable", async (t) => {

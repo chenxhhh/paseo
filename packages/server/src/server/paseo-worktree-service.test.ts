@@ -17,6 +17,7 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import {
   attemptFirstAgentBranchAutoName,
   createPaseoWorktree,
+  waitForDeferredPaseoWorktree,
   type CreatePaseoWorktreeDeps,
 } from "./paseo-worktree-service.js";
 import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
@@ -1080,6 +1081,91 @@ test.skipIf(isPlatform("win32"))(
     expect(existsSync(second.worktreePath)).toBe(true);
   },
 );
+
+test("defers worktree.create.after, subproject check, and paseo.json seeding when worktree.checkout is deferred", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { checkout: "deferred" } }),
+  );
+  const sourceDir = path.join(repoDir, "packages", "app");
+  mkdirSync(sourceDir, { recursive: true });
+  writeFileSync(path.join(sourceDir, "package.json"), "{}\n");
+  commitAll(repoDir, "add deferred root config and subproject");
+
+  writeFileSync(
+    path.join(sourceDir, "paseo.json"),
+    JSON.stringify({ worktree: { checkout: "deferred", setup: ["echo seeded"] } }),
+  );
+
+  let hookSawCheckedOutSubproject = false;
+  const hookMock = vi.fn(async (_hook: string, data: { worktree: { path: string } }) => {
+    hookSawCheckedOutSubproject = existsSync(
+      path.join(data.worktree.path, "packages", "app", "package.json"),
+    );
+  });
+
+  const deps: TestDeps = {
+    ...createDeps(),
+    lifecycle: {
+      before: async (_event, payload) => payload,
+      wait: hookMock as unknown as NonNullable<CreatePaseoWorktreeDeps["lifecycle"]>["wait"],
+    },
+  };
+
+  const result = await createPaseoWorktree(
+    {
+      cwd: sourceDir,
+      worktreeSlug: "deferred-subproject",
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    deps,
+  );
+
+  expect(result.worktree.preparation).toBe("pending");
+  expect(result.workspace.cwd).toBe(path.join(result.worktree.worktreePath, "packages", "app"));
+
+  await waitForDeferredPaseoWorktree(result.worktree.worktreePath);
+
+  expect(hookMock).toHaveBeenCalledTimes(1);
+  expect(hookSawCheckedOutSubproject).toBe(true);
+  expect(readFileSync(path.join(result.workspace.cwd, "paseo.json"), "utf8")).toContain(
+    "echo seeded",
+  );
+});
+
+test("surfaces deferred missing-subproject error through waitForDeferredPaseoWorktree", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { checkout: "deferred" } }),
+  );
+  commitAll(repoDir, "enable deferred checkout");
+  execFileSync("git", ["branch", "without-subproject"], { cwd: repoDir, stdio: "pipe" });
+
+  const sourceDir = path.join(repoDir, "packages", "app");
+  mkdirSync(sourceDir, { recursive: true });
+  writeFileSync(path.join(sourceDir, "package.json"), "{}\n");
+  commitAll(repoDir, "add subproject");
+
+  const result = await createPaseoWorktree(
+    {
+      cwd: sourceDir,
+      action: "checkout",
+      refName: "without-subproject",
+      worktreeSlug: "deferred-missing-subproject",
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    createDeps(),
+  );
+
+  expect(result.worktree.preparation).toBe("pending");
+  await expect(waitForDeferredPaseoWorktree(result.worktree.worktreePath)).rejects.toThrow(
+    "Selected project directory is missing from the worktree",
+  );
+});
 
 interface TestDeps extends CreatePaseoWorktreeDeps {
   projects: Map<string, PersistedProjectRecord>;

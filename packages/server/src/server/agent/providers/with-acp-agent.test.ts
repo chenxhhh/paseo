@@ -111,7 +111,7 @@ describe("With ACP model options", () => {
 
   test("selects the draft model before querying context choices", async () => {
     const f = fixture();
-    const features = await f.client.listFeatures({
+    const { controls, options: controlOptions } = await f.client.listControls({
       provider: "acp",
       cwd: "C:/test",
       model: "gpt-6-astra",
@@ -121,36 +121,37 @@ describe("With ACP model options", () => {
       configId: "model",
       value: "gpt-6-astra",
     });
-    expect(features).toContainEqual(
+    expect(controls).toContainEqual(
       expect.objectContaining({
-        id: "max_context_tokens",
+        key: "max_context_tokens",
         type: "select",
-        value: "",
-        options: [
-          expect.objectContaining({ id: "", label: "Default" }),
-          expect.objectContaining({ id: "272000", label: "272K" }),
+        choices: [
+          expect.objectContaining({ value: "", label: "Default" }),
+          expect.objectContaining({ value: "272000", label: "272K" }),
         ],
       }),
     );
-    expect(features.map((feature) => feature.id)).not.toContain("auto_accept");
+    expect(controlOptions).toEqual({ max_context_tokens: "" });
+    expect(controls.map((control) => control.key)).not.toContain("auto_accept");
     expect(f.close).toHaveBeenCalledWith("probe");
   });
 
   test("hides unsupported context controls instead of inventing choices", async () => {
     const f = fixture();
-    const features = await f.client.listFeatures({
+    const { controls, options: controlOptions } = await f.client.listControls({
       provider: "acp",
       cwd: "C:/test",
       model: "glm-5.3",
     });
-    expect(features).toEqual([]);
+    expect(controls).toEqual([]);
+    expect(controlOptions).toEqual({});
   });
 
-  test("closes the feature probe if the model switch fails", async () => {
+  test("closes the control probe if the model switch fails", async () => {
     const f = fixture();
     f.setSessionConfigOption.mockRejectedValue(new Error("not available"));
     await expect(
-      f.client.listFeatures({ provider: "acp", cwd: "C:/test", model: "gpt-6-astra" }),
+      f.client.listControls({ provider: "acp", cwd: "C:/test", model: "gpt-6-astra" }),
     ).rejects.toThrow("not available");
     expect(f.close).toHaveBeenCalledWith("probe");
   });
@@ -160,7 +161,7 @@ function sessionFixture(
   config: {
     model?: string;
     thinkingOptionId?: string;
-    featureValues?: Record<string, unknown>;
+    providerOptions?: Record<string, unknown>;
   } = {},
 ) {
   let model = "";
@@ -221,17 +222,50 @@ describe("With ACP session configuration", () => {
     },
   );
 
+  test("does not enable Auto Accept on unattended create when supportsAutoAccept is false", () => {
+    const client = new WithACPAgentClient({
+      logger: createTestLogger(),
+      command: ["knot-cli", "acp"],
+      providerId: "with-metadata",
+    });
+
+    expect(
+      client.resolveCreateConfig({
+        provider: "with-metadata",
+        requestedMode: undefined,
+        providerOptions: { max_context_tokens: "272000" },
+        parent: null,
+        unattended: true,
+        availableModes: [],
+      }),
+    ).toEqual({
+      modeId: undefined,
+      providerOptions: { max_context_tokens: "272000" },
+    });
+  });
+
   test.each([true, false])("hides saved Auto Accept=%s and rejects changes", async (value) => {
-    const f = sessionFixture({ featureValues: { auto_accept: value } });
-    expect(f.session.features.map((feature) => feature.id)).not.toContain("auto_accept");
-    await expect(f.session.setFeature("auto_accept", value)).rejects.toThrow(
+    const f = sessionFixture({ providerOptions: { auto_accept: value } });
+    expect(f.session.controls.map((control) => control.key)).not.toContain("auto_accept");
+    await expect(f.session.applyOptions({ auto_accept: value })).rejects.toThrow(
       "does not support ACP Auto Accept",
     );
     expect(f.setSessionConfigOption).not.toHaveBeenCalled();
   });
 
+  test("rejects auto_accept together with live options without applying partial writes", async () => {
+    const f = sessionFixture({ model: "gpt-6-astra" });
+    await f.session.setModel("gpt-6-astra");
+    f.setSessionConfigOption.mockClear();
+
+    await expect(
+      f.session.applyOptions({ max_context_tokens: "272000", auto_accept: true }),
+    ).rejects.toThrow(/auto_accept/);
+    expect(f.setSessionConfigOption).not.toHaveBeenCalled();
+  });
+
   test("does not auto-approve unexpected permission callbacks from a saved setting", async () => {
-    const f = sessionFixture({ featureValues: { auto_accept: true } });
+    const f = sessionFixture({ providerOptions: { auto_accept: true } });
     const permission = f.session.requestPermission({
       sessionId: "session",
       toolCall: {
@@ -256,7 +290,7 @@ describe("With ACP session configuration", () => {
   test.each(["glm-5.3", "gpt-6-astra"])(
     "ignores stale saved context values when restoring %s",
     async (model) => {
-      const f = sessionFixture({ model, featureValues: { max_context_tokens: "1000000" } });
+      const f = sessionFixture({ model, providerOptions: { max_context_tokens: "1000000" } });
       await expect(f.internals.applyConfiguredOverrides()).resolves.toBeUndefined();
       expect(f.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual(["model"]);
     },
@@ -266,7 +300,7 @@ describe("With ACP session configuration", () => {
     const f = sessionFixture({
       model: "gpt-6-astra",
       thinkingOptionId: "high",
-      featureValues: { max_context_tokens: "272000" },
+      providerOptions: { max_context_tokens: "272000" },
     });
     await f.internals.applyConfiguredOverrides();
     expect(
@@ -276,9 +310,13 @@ describe("With ACP session configuration", () => {
       ["reasoning_effort", "high"],
       ["max_context_tokens", "272000"],
     ]);
-    expect(f.session.features).toContainEqual(
-      expect.objectContaining({ id: "max_context_tokens", value: "272000" }),
+    expect(f.session.controls).toContainEqual(
+      expect.objectContaining({
+        key: "max_context_tokens",
+        type: "select",
+      }),
     );
+    expect(f.session.openOptionsPatch).toEqual({});
     expect(await f.session.getRuntimeInfo()).toMatchObject({
       model: "gpt-6-astra",
       thinkingOptionId: "high",
@@ -288,15 +326,15 @@ describe("With ACP session configuration", () => {
   test("writes context changes including Default and rejects unsupported values", async () => {
     const f = sessionFixture();
     await f.session.setModel("gpt-6-astra");
-    await f.session.setFeature("max_context_tokens", "272000");
-    await f.session.setFeature("max_context_tokens", "");
-    expect(f.session.features).toContainEqual(
-      expect.objectContaining({ id: "max_context_tokens", value: "" }),
-    );
-    await expect(f.session.setFeature("max_context_tokens", "1000000")).rejects.toThrow(
+    await expect(f.session.applyOptions({ max_context_tokens: "272000" })).resolves.toEqual({});
+    await expect(f.session.applyOptions({ max_context_tokens: "" })).resolves.toEqual({});
+    await expect(f.session.applyOptions({ max_context_tokens: null })).resolves.toEqual({
+      max_context_tokens: "",
+    });
+    await expect(f.session.applyOptions({ max_context_tokens: "1000000" })).rejects.toThrow(
       "does not include option",
     );
     await f.session.setModel("glm-5.3");
-    expect(f.session.features.map((feature) => feature.id)).not.toContain("max_context_tokens");
+    expect(f.session.controls.map((control) => control.key)).not.toContain("max_context_tokens");
   });
 });

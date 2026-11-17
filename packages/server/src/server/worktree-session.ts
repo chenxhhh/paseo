@@ -23,15 +23,15 @@ import {
   getWorktreeSetupCommands,
   resolveWorktreeRuntimeEnv,
   runWorktreeSetupCommands,
-  waitForDeferredWorktreePreparation,
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
   WorktreeSetupError,
 } from "../utils/worktree.js";
 import { toCheckoutError } from "./checkout-git-utils.js";
-import type {
-  CreatePaseoWorktreeInput,
-  CreatePaseoWorktreeResult,
+import {
+  waitForDeferredPaseoWorktree,
+  type CreatePaseoWorktreeInput,
+  type CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
 import type { ArchiveDependencies } from "./workspace-archive-service.js";
 import { toWorktreeWireError } from "./worktree-errors.js";
@@ -378,19 +378,34 @@ export async function createPaseoWorktreeWorkflow(
     return createdWorktree;
   }
 
+  // Capture deferred checkout promise synchronously before setTimeout(..., 0) so a
+  // fast settlement or rejection still gates post-checkout branch naming and git warming.
+  const deferredReady =
+    createdWorktree.worktree.preparation === "pending"
+      ? waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath)
+      : null;
+  deferredReady?.catch(() => undefined);
+
   setTimeout(() => {
-    if (input.firstAgentContext) {
-      dependencies.autoNameWorkspaceBranchForFirstAgent({
-        workspace,
-        firstAgentContext: input.firstAgentContext,
+    const triggerPostCheckoutWarmup = () => {
+      if (input.firstAgentContext) {
+        dependencies.autoNameWorkspaceBranchForFirstAgent({
+          workspace,
+          firstAgentContext: input.firstAgentContext,
+        });
+      }
+      void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
+        dependencies.sessionLogger.warn(
+          { err: error, workspaceId: workspace.workspaceId },
+          "Failed to warm workspace git data after creating worktree",
+        );
       });
+    };
+    if (deferredReady) {
+      void deferredReady.then(triggerPostCheckoutWarmup, () => undefined);
+    } else {
+      triggerPostCheckoutWarmup();
     }
-    void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
-      dependencies.sessionLogger.warn(
-        { err: error, workspaceId: workspace.workspaceId },
-        "Failed to warm workspace git data after creating worktree",
-      );
-    });
     const runSetup = (signal: AbortSignal) =>
       runWorktreeSetupInBackground(
         dependencies,
@@ -553,8 +568,8 @@ export async function runWorktreeSetupInBackground(
 
       // A `worktree.checkout: "deferred"` worktree is registered before its files exist. Setup
       // commands (npm ci, build, codegen) would fail against an empty working tree, so wait for
-      // the background checkout to land first. No-op for eager worktrees.
-      await waitForDeferredWorktreePreparation(worktree.worktreePath);
+      // the background checkout, hooks, subdir verification, and config seeding to land first.
+      await waitForDeferredPaseoWorktree(worktree.worktreePath);
 
       if (!options.shouldBootstrap) {
         emitSetupProgress("completed", null);

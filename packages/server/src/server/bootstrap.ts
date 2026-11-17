@@ -1514,6 +1514,10 @@ export async function createPaseoDaemon(
     logger,
     agentManager,
     agentStorage,
+    agentMessages: () => {
+      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
+      return wsServer.agentMessages;
+    },
   });
   logger.info({ elapsed: elapsed() }, "Task service initialized");
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");

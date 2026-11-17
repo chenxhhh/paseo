@@ -4382,6 +4382,37 @@ describe("ACPAgentSession", () => {
       vi.useRealTimers();
     }
   });
+
+  test("settles stopReason cancelled immediately when no prior cancel timed out", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    const promptResolvers: Array<(value: PromptResponse) => void> = [];
+    const prompt = vi.fn(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          promptResolvers.push(resolve);
+        }),
+    );
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = {
+      prompt,
+      cancel: vi.fn(async () => undefined),
+      signal: new AbortController().signal,
+    };
+
+    session.subscribe((event) => events.push(event));
+
+    const { turnId } = await session.startTurn("first");
+    promptResolvers[0]!({ stopReason: "cancelled" });
+    await flushPromptMicrotasks();
+
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(events.filter((event) => event.type === "turn_canceled")).toEqual([
+      expect.objectContaining({ type: "turn_canceled", turnId }),
+    ]);
+    expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
+  });
   function fakeACPAgent(prompt: Agent["prompt"]): Agent {
     return {
       async initialize() {

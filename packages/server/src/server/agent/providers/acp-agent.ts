@@ -144,6 +144,7 @@ import {
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { composeAgentSystemPrompt } from "../system-prompt.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
 import {
@@ -1090,16 +1091,27 @@ function deriveACPModelThinking(input: {
   };
 }
 
+function findVisibleSelectConfigFeatureOption(
+  configOptions: SessionConfigOption[] | null | undefined,
+  featureOption: ACPConfigFeatureOption,
+): SelectConfigOption | null {
+  const option = findSelectConfigFeatureOption(configOptions, featureOption);
+  if (
+    !option ||
+    (featureOption.hideWhenEmpty && flattenSelectOptions(option.options).length === 0)
+  ) {
+    return null;
+  }
+  return option;
+}
+
 export function deriveControlsFromACP(
   configOptions: SessionConfigOption[] | null | undefined,
   featureOptions: ACPConfigFeatureOption[],
 ): AgentOptionControl[] {
   return featureOptions.flatMap((featureOption) => {
-    const option = findSelectConfigFeatureOption(configOptions, featureOption);
-    if (
-      !option ||
-      (featureOption.hideWhenEmpty && flattenSelectOptions(option.options).length === 0)
-    ) {
+    const option = findVisibleSelectConfigFeatureOption(configOptions, featureOption);
+    if (!option) {
       return [];
     }
 
@@ -1128,7 +1140,10 @@ function featureValuesFromACP(
 ): Record<string, string> {
   const values: Record<string, string> = {};
   for (const featureOption of featureOptions) {
-    const current = findSelectConfigFeatureOption(configOptions, featureOption)?.currentValue;
+    const current = findVisibleSelectConfigFeatureOption(
+      configOptions,
+      featureOption,
+    )?.currentValue;
     if (current != null) values[featureOption.id] = current;
   }
   return values;
@@ -1149,10 +1164,13 @@ const ACP_AUTO_ACCEPT_CONTROL: AgentOptionControl = {
 
 function resolveACPCreateConfig(
   input: ResolveAgentCreateConfigInput,
+  supportsAutoAccept = true,
 ): ResolveAgentCreateConfigResult {
   const isUnattendedCreate = input.unattended || input.parent?.isUnattended === true;
   const providerOptions =
-    isUnattendedCreate && input.providerOptions?.[ACP_AUTO_ACCEPT_FEATURE_ID] === undefined
+    supportsAutoAccept &&
+    isUnattendedCreate &&
+    input.providerOptions?.[ACP_AUTO_ACCEPT_FEATURE_ID] === undefined
       ? { ...input.providerOptions, [ACP_AUTO_ACCEPT_FEATURE_ID]: true }
       : input.providerOptions;
 
@@ -1168,10 +1186,13 @@ function resolveACPCreateConfig(
   return resolveDefaultAgentCreateConfig({ ...input, providerOptions });
 }
 
-function isACPCreateConfigUnattended(input: AgentCreateConfigUnattendedInput): boolean {
+function isACPCreateConfigUnattended(
+  input: AgentCreateConfigUnattendedInput,
+  supportsAutoAccept = true,
+): boolean {
   return (
     isDefaultAgentCreateConfigUnattended(input) ||
-    input.config.providerOptions?.[ACP_AUTO_ACCEPT_FEATURE_ID] === true
+    (supportsAutoAccept && input.config.providerOptions?.[ACP_AUTO_ACCEPT_FEATURE_ID] === true)
   );
 }
 
@@ -1179,8 +1200,12 @@ export class ACPAgentClient implements AgentClient {
   readonly provider: string;
   private readonly usageProvider?: string;
   readonly capabilities: AgentCapabilityFlags;
-  readonly resolveCreateConfig = resolveACPCreateConfig;
-  readonly isCreateConfigUnattended = isACPCreateConfigUnattended;
+  readonly resolveCreateConfig = (
+    input: ResolveAgentCreateConfigInput,
+  ): ResolveAgentCreateConfigResult =>
+    resolveACPCreateConfig(input, this.capabilities.supportsAutoAccept !== false);
+  readonly isCreateConfigUnattended = (input: AgentCreateConfigUnattendedInput): boolean =>
+    isACPCreateConfigUnattended(input, this.capabilities.supportsAutoAccept !== false);
 
   protected readonly logger: Logger;
   protected readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -2048,6 +2073,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private cancelEpoch = 0;
   private activePromptCancelEpoch = 0;
   private activePromptRedeliveries = 0;
+  private pendingCancelCrossTalk = false;
   private activePrompt: AgentPromptInput | null = null;
   private readonly toolCalls = new Map<string, ACPToolSnapshot>();
   private readonly terminalEntries = new Map<string, TerminalEntry>();
@@ -2960,11 +2986,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       provider: this.config.provider,
       patch: options,
       current: this.config.providerOptions,
-      live: [ACP_AUTO_ACCEPT_FEATURE_ID, ...this.configFeatureOptions.map(({ id }) => id)],
+      live: [
+        ...(this.capabilities.supportsAutoAccept === false ? [] : [ACP_AUTO_ACCEPT_FEATURE_ID]),
+        ...this.configFeatureOptions.map(({ id }) => id),
+      ],
     });
     ACPProviderOptionsSchema.parse(
       applyProviderOptionsPatch({ options: this.config.providerOptions, patch: options }),
     );
+    if (ACP_AUTO_ACCEPT_FEATURE_ID in options && this.capabilities.supportsAutoAccept === false) {
+      throw new Error(
+        "This provider does not support ACP Auto Accept; Paseo cannot guarantee execution approval.",
+      );
+    }
     const before = this.featureValues();
     const requested: Record<string, unknown> = {};
     try {
@@ -2988,11 +3022,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     // Auto Accept is Paseo's own setting, so it changes only once every write has been accepted.
     if (ACP_AUTO_ACCEPT_FEATURE_ID in options) {
-      if (this.capabilities.supportsAutoAccept === false) {
-        throw new Error(
-          "This provider does not support ACP Auto Accept; Paseo cannot guarantee execution approval.",
-        );
-      }
       this.config.providerOptions = {
         ...this.config.providerOptions,
         [ACP_AUTO_ACCEPT_FEATURE_ID]: options[ACP_AUTO_ACCEPT_FEATURE_ID] === true,
@@ -3259,7 +3288,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (!this.sessionId) {
       return null;
     }
-    const { providerOptions: _providerOptions, ...persistedConfig } = this.config;
+    const {
+      providerOptions: _providerOptions,
+      daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
+      pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
+      ...persistedConfig
+    } = this.config;
     return {
       provider: this.provider,
       sessionId: this.sessionId,
@@ -3301,11 +3335,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     await this.connection.cancel({ sessionId: this.sessionId });
     this.cancelEpoch += 1;
     if (await this.waitForTurnToSettle(ACP_CANCEL_SETTLE_TIMEOUT_MS)) {
+      this.pendingCancelCrossTalk = false;
       return;
     }
     if (this.activeForegroundTurnId !== turnId) {
       return;
     }
+    // A silent cancel leaves the prior prompt unsettled on the connection, so the
+    // agent may answer a replacement prompt with that cancel's stopReason:"cancelled".
+    this.pendingCancelCrossTalk = true;
     this.synthesizeCanceledToolCalls();
     this.finishTurn({
       type: "turn_canceled",
@@ -4317,11 +4355,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
 
     if (response.stopReason === "cancelled") {
-      // No cancel was sent since this prompt was dispatched, so the agent is
-      // still flushing a cancel that targeted the previous prompt (CodeBuddy
-      // answers the freshly dispatched one with stopReason "cancelled" without
-      // ever processing it). Re-dispatch instead of losing the message.
+      // Only a prompt dispatched after an abandoned cancel timeout can see
+      // cancel cross-talk from the previous turn (CodeBuddy answers the new
+      // prompt with stopReason "cancelled" while finishing that cancel).
       if (
+        this.pendingCancelCrossTalk &&
         this.cancelEpoch === this.activePromptCancelEpoch &&
         this.activePrompt &&
         this.activePromptRedeliveries < MAX_ACP_CANCEL_CROSS_TALK_REDELIVERIES
@@ -4334,6 +4372,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         this.dispatchPrompt(turnId, this.activePrompt, randomUUID());
         return;
       }
+      this.pendingCancelCrossTalk = false;
       this.synthesizeCanceledToolCalls();
       this.finishTurn({
         type: "turn_canceled",
@@ -4343,6 +4382,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       });
       return;
     }
+
+    this.pendingCancelCrossTalk = false;
 
     if (
       this.activePrompt &&
@@ -5509,10 +5550,7 @@ function buildNewSessionSystemPromptMeta(
   if (!supportsAntigravitySystemPromptAppend(initialize)) {
     return null;
   }
-  const appended = [config.systemPrompt, config.daemonAppendSystemPrompt]
-    .map((part) => part?.trim())
-    .filter((part): part is string => Boolean(part))
-    .join("\n\n");
+  const appended = composeAgentSystemPrompt(config);
   if (!appended) {
     return null;
   }

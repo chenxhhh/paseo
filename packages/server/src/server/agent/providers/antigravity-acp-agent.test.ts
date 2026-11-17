@@ -460,10 +460,16 @@ describe("AntigravityACPAgentClient models, configOptions, and registry wiring",
   test("detects Antigravity ACP providers by providerId or agy executable path", () => {
     expect(isAntigravityACPProvider("antigravity", ["custom-wrapper"])).toBe(true);
     expect(isAntigravityACPProvider("agy", ["custom-wrapper"])).toBe(true);
+    expect(isAntigravityACPProvider("agy-acp", ["custom-wrapper"])).toBe(true);
     expect(
       isAntigravityACPProvider("my-custom-acp", [
         "C:\\Users\\user\\AppData\\Local\\agy\\bin\\agy.exe",
         "acp",
+      ]),
+    ).toBe(true);
+    expect(
+      isAntigravityACPProvider("my-custom-acp", [
+        "C:\\Users\\user\\AppData\\Local\\bin\\agy-acp.cmd",
       ]),
     ).toBe(true);
     expect(isAntigravityACPProvider("kimi", ["kimi", "acp"])).toBe(false);
@@ -618,6 +624,7 @@ describe("Antigravity ACP systemPrompt forwarding, tool naming, and Windows path
         cwd: "/tmp/sp",
         systemPrompt: "User custom role prompt.",
         daemonAppendSystemPrompt: "Paseo orchestration instructions.",
+        pluginAppendSystemPrompt: ["Plugin section one.", "Plugin section two."],
       },
       { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} },
     );
@@ -649,11 +656,18 @@ describe("Antigravity ACP systemPrompt forwarding, tool naming, and Windows path
       _meta: {
         antigravity: {
           systemPrompt: {
-            append: "User custom role prompt.\n\nPaseo orchestration instructions.",
+            append:
+              "User custom role prompt.\n\nPaseo orchestration instructions.\n\nPlugin section one.\n\nPlugin section two.",
           },
         },
       },
     });
+    expect(sessionWithMeta.describePersistence()?.metadata).not.toHaveProperty(
+      "daemonAppendSystemPrompt",
+    );
+    expect(sessionWithMeta.describePersistence()?.metadata).not.toHaveProperty(
+      "pluginAppendSystemPrompt",
+    );
   });
 
   test("maps kind:'other' tool names cleanly and normalizes Paseo MCP tools & Windows /C:/ locations", () => {

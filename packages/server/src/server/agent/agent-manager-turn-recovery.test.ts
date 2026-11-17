@@ -443,4 +443,70 @@ describe("turn auto-recovery", () => {
       rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  test("failed recovery dispatch resets awaitingStart so subsequent user turns clear recovery state", async () => {
+    vi.useFakeTimers();
+    const { manager, client, agent, workdir } = await setupManager([
+      { kind: "abnormal" },
+      { kind: "normal" },
+    ]);
+    try {
+      const replaceSpy = vi.spyOn(manager, "replaceAgentRun");
+      const firstRun = manager.runAgent(agent.id, "hello");
+      await vi.advanceTimersByTimeAsync(0);
+      await firstRun;
+
+      const session = client.session!;
+      const startTurnSpy = vi
+        .spyOn(session, "startTurn")
+        .mockRejectedValueOnce(new Error("transient start error"));
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(startTurnSpy).toHaveBeenCalledTimes(1);
+      expect(replaceSpy).not.toHaveBeenCalled();
+
+      // Next real user turn succeeds cleanly; recovery must not re-fire.
+      const secondRun = manager.runAgent(agent.id, "user follow-up");
+      await vi.advanceTimersByTimeAsync(0);
+      await secondRun;
+
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(startTurnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test("cancels recovery instead of interrupting when a concurrent turn starts before dispatch", async () => {
+    vi.useFakeTimers();
+    const { manager, client, agent, workdir } = await setupManager([
+      { kind: "abnormal" },
+      { kind: "normal" },
+    ]);
+    try {
+      const replaceSpy = vi.spyOn(manager, "replaceAgentRun");
+      const firstRun = manager.runAgent(agent.id, "hello");
+      await vi.advanceTimersByTimeAsync(0);
+      await firstRun;
+
+      const promptsBefore = client.session?.prompts.length ?? 0;
+      vi.spyOn(manager, "hasInFlightRun").mockReturnValueOnce(true);
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(client.session?.prompts.length).toBe(promptsBefore);
+
+      // Recovery state was cleared, so a later user turn does not treat itself as continuation.
+      const secondRun = manager.runAgent(agent.id, "user follow-up");
+      await vi.advanceTimersByTimeAsync(0);
+      await secondRun;
+
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(client.session?.prompts.length).toBe(promptsBefore + 1);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
 });

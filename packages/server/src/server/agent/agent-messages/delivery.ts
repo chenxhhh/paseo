@@ -1,12 +1,19 @@
 import { AgentTurnBusyError, type PromptDispatchDisposition } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
-import { prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
+import {
+  formatSystemNotificationPrompt,
+  prepareAgentMessage,
+  type AgentPromptSource,
+} from "./envelope.js";
+import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+
+export type AgentDeliverySource = AgentPromptSource | { kind: "system-notification" };
 
 interface Message {
   recipientId: string;
   messageId?: string;
-  source: AgentPromptSource;
+  source: AgentDeliverySource;
   prompt: AgentPromptInput;
   sessionMode?: string;
   unarchive?: boolean;
@@ -74,16 +81,40 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   let closed = false;
   let closing: Promise<void> | undefined;
 
+  function systemNotificationText(prompt: AgentPromptInput): string {
+    if (typeof prompt === "string") return prompt;
+    return prompt
+      .flatMap((block) => {
+        if (block.type === "image") return [];
+        if (block.type === "text") return [block.text];
+        return [renderPromptAttachmentAsText(block)];
+      })
+      .join("\n\n");
+  }
+
   function requestFor(recipientId: string, messages: Admitted[]): DispatchRequest {
-    const prompts = messages.map(
-      (message) =>
-        prepareAgentMessage(message.prompt, message.source, message.receipt.messageId).prompt,
-    );
-    const prompt: AgentPromptInput = prompts.every((entry) => typeof entry === "string")
-      ? prompts.join("\n\n")
-      : prompts.flatMap((entry): AgentPromptContentBlock[] =>
-          typeof entry === "string" ? [{ type: "text", text: entry }] : entry,
-        );
+    let prompt: AgentPromptInput;
+    if (messages[0]!.source.kind === "system-notification") {
+      const wrapped = formatSystemNotificationPrompt(
+        messages.map((message) => systemNotificationText(message.prompt)).join("\n\n"),
+      );
+      const images = messages.flatMap((message) =>
+        typeof message.prompt === "string"
+          ? []
+          : message.prompt.filter((block) => block.type === "image"),
+      );
+      prompt = images.length ? [{ type: "text", text: wrapped }, ...images] : wrapped;
+    } else {
+      const prompts = messages.map((message) => {
+        const source = message.source as AgentPromptSource;
+        return prepareAgentMessage(message.prompt, source, message.receipt.messageId).prompt;
+      });
+      prompt = prompts.every((entry) => typeof entry === "string")
+        ? prompts.join("\n\n")
+        : prompts.flatMap((entry): AgentPromptContentBlock[] =>
+            typeof entry === "string" ? [{ type: "text", text: entry }] : entry,
+          );
+    }
     return {
       recipientId,
       idleOnly: !closed && messages[0]!.activeTurnBehavior !== "interrupt",
@@ -226,10 +257,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     let group: Admitted[] = [];
     let mode: string | undefined;
     for (const message of messages) {
-      // Explicitly conflicting send options require separate, ordered dispatches.
+      // Explicitly conflicting send options or envelope formats require separate, ordered dispatches.
       if (
         group.length &&
-        ((message.activeTurnBehavior ?? "steer") !== (group[0]!.activeTurnBehavior ?? "steer") ||
+        ((message.source.kind === "system-notification") !==
+          (group[0]!.source.kind === "system-notification") ||
+          (message.activeTurnBehavior ?? "steer") !== (group[0]!.activeTurnBehavior ?? "steer") ||
           (mode && message.sessionMode && mode !== message.sessionMode))
       ) {
         groups.push(group);

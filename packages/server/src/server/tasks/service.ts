@@ -2,7 +2,10 @@ import { join } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
-import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
+import {
+  type AgentMessageDelivery,
+  formatSystemNotificationPrompt,
+} from "../agent/agent-messages/index.js";
 import { sendPromptToAgent } from "../agent/agent-prompt.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type {
@@ -170,6 +173,12 @@ export interface TaskServiceOptions {
   logger: Logger;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
+  /**
+   * Lazy getter for the shared recipient delivery queue so task notifications
+   * queue cleanly behind active turns instead of tearing them down. Falls back
+   * to direct `sendPromptToAgent` when omitted (e.g. unit tests).
+   */
+  agentMessages?: () => AgentMessageDelivery;
   now?: () => Date;
   /**
    * Steers a system notification into an agent. Injectable so tests can
@@ -205,6 +214,24 @@ export class TaskService {
     this.sendNotification =
       options.sendNotification ??
       (async (agentId, body) => {
+        if (options.agentMessages) {
+          const receipt = options.agentMessages().enqueue({
+            recipientId: agentId,
+            source: { kind: "system-notification" },
+            prompt: body,
+            activeTurnBehavior: "steer",
+            unarchive: false,
+          });
+          // Do not await `receipt.dispatched`: queueing must not block notifications
+          // for other recipients while one agent finishes an active turn.
+          void receipt.dispatched.catch((error) => {
+            this.logger.error(
+              { err: error, agentId },
+              "Failed to deliver queued task notification",
+            );
+          });
+          return;
+        }
         await sendPromptToAgent({
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,

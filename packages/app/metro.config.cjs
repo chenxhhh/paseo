@@ -3,6 +3,7 @@ const { resolve } = require("metro-resolver");
 const path = require("path");
 
 const projectRoot = __dirname;
+const workspaceRoot = path.resolve(projectRoot, "../..");
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
 const appSrcRoot = path.resolve(projectRoot, "src");
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
@@ -25,11 +26,14 @@ const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 // node crawler is the path used when Watchman is absent.
 config.resolver.useWatchman = false;
 
-const escapedAppSrcRoot = appSrcRoot
-  .split(path.sep)
-  .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
-  .join("[\\\\/]");
 const pathSeparatorPattern = "[\\\\/]";
+const escapePathForRegex = (targetPath) =>
+  targetPath
+    .split(path.sep)
+    .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
+    .join(pathSeparatorPattern);
+const escapedAppSrcRoot = escapePathForRegex(appSrcRoot);
+const escapedWorkspaceRoot = escapePathForRegex(workspaceRoot);
 
 config.resolver.extraNodeModules = {
   ...config.resolver.extraNodeModules,
@@ -49,7 +53,7 @@ if (Array.isArray(existingBlockList)) {
 config.resolver.blockList = [
   ...defaultBlockList,
   new RegExp(
-    `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*|${pathSeparatorPattern}\\.dev${pathSeparatorPattern}.*|${pathSeparatorPattern}\\.claude${pathSeparatorPattern}worktrees${pathSeparatorPattern}.*)$`,
+    `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*|^${escapedWorkspaceRoot}(?:${pathSeparatorPattern}packages${pathSeparatorPattern}[^\\\\/]+)?${pathSeparatorPattern}\\.dev${pathSeparatorPattern}.*|^${escapedWorkspaceRoot}${pathSeparatorPattern}\\.claude${pathSeparatorPattern}worktrees${pathSeparatorPattern}.*)$`,
   ),
 ];
 

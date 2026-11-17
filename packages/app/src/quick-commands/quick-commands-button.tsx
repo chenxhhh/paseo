@@ -13,6 +13,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  controlSizingForLayout,
+  toolbarGlyphsFor,
+  toolbarGlyphTone,
+  toolbarSlot,
+} from "@/components/ui/control-geometry";
+import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 import { useQuickCommands } from "./use-quick-commands";
 import { QuickCommandsManageSheet } from "./quick-commands-manage-sheet";
@@ -75,18 +83,34 @@ export function QuickCommandsButton({
     setManageSheet("closed");
   }, []);
 
+  const isCompactFormFactor = useIsCompactFormFactor();
+  const toolbarGlyph = toolbarGlyphsFor(controlSizingForLayout(isCompactFormFactor)).icon;
   const triggerLabel = t("composer.quickCommands.trigger");
   const triggerStyle = useCallback(
     ({ hovered }: { hovered?: boolean }) => [
       styles.trigger,
       Boolean(hovered) && styles.triggerHovered,
+      disabled && styles.triggerDisabled,
     ],
-    [],
+    [disabled],
   );
-  const renderTriggerIcon = useCallback(({ hovered }: { hovered?: boolean }) => {
-    const colorMapping = hovered ? iconForegroundMapping : iconForegroundMutedMapping;
-    return <ThemedZap size={16} uniProps={colorMapping} />;
-  }, []);
+  const renderTriggerIcon = useCallback(
+    ({ hovered }: { hovered?: boolean }) => {
+      const tone = toolbarGlyphTone(toolbarGlyph, Boolean(hovered));
+      const colorMapping =
+        tone === "foreground" ? iconForegroundMapping : iconForegroundMutedMapping;
+      return (
+        <ComposerToolbarGlyph role="icon">
+          <ThemedZap
+            size={toolbarGlyph.size}
+            strokeWidth={toolbarGlyph.strokeWidth}
+            uniProps={colorMapping}
+          />
+        </ComposerToolbarGlyph>
+      );
+    },
+    [toolbarGlyph],
+  );
 
   const newListIcon = useMemo(
     () => <ThemedListPlus size={16} uniProps={iconForegroundMutedMapping} />,
@@ -199,14 +223,16 @@ function CommandMenuItem({
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    width: 28,
-    height: 28,
+    ...toolbarSlot(),
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },
   triggerHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  triggerDisabled: {
+    opacity: theme.opacity[50],
   },
   tooltipText: {
     fontSize: theme.fontSize.base,

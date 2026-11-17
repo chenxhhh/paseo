@@ -1459,8 +1459,11 @@ function ComposerContentImpl({
 
   const insertQuickCommandPrompt = useCallback(
     (prompt: string) => {
-      const text = textSource.getSnapshot();
-      const cursorIndex = Math.min(cursor.getState(), text.length);
+      const snapshot = messageInputRef.current?.getInputSnapshot();
+      const text = snapshot?.text ?? textSource.getSnapshot();
+      const cursorIndex = snapshot
+        ? Math.min(snapshot.selection.start, text.length)
+        : Math.min(cursor.getState(), text.length);
       const insertion = buildQuickCommandInsertion({ text, prompt, cursorIndex });
       replaceUserInput(insertion.text, insertion.selection);
       messageInputRef.current?.focus();

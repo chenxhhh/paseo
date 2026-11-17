@@ -26,6 +26,15 @@ const CATALOG_DATA = [
     command: ["npx", "-y", "agoragentic-mcp@1.3.6", "--acp"],
   },
   {
+    id: "agy-acp",
+    title: "Google Antigravity",
+    description: "Google Antigravity via community ACP bridge (agy-acp-bridge)",
+    version: "0.3.6",
+    iconId: "agy",
+    installLink: "https://antigravity.google",
+    command: ["agy-acp"],
+  },
+  {
     id: "amp-acp",
     title: "Amp",
     description: "ACP wrapper for Amp - the frontier coding agent",
@@ -33,15 +42,6 @@ const CATALOG_DATA = [
     iconId: "amp-acp",
     installLink: "https://github.com/tao12345666333/amp-acp",
     command: ["amp-acp"],
-  },
-  {
-    id: "antigravity",
-    title: "Google Antigravity",
-    description: "Google Antigravity via community ACP bridge (agy-acp-bridge)",
-    version: "0.3.6",
-    iconId: "antigravity",
-    installLink: "https://antigravity.google",
-    command: ["agy-acp"],
   },
   {
     id: "auggie",

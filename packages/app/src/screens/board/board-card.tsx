@@ -1,5 +1,5 @@
 import { memo, useCallback } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusRing } from "@/components/status-ring";
@@ -28,9 +28,9 @@ export const BoardCard = memo(function BoardCard({
     onOpenMenu?.(workspace);
   }, [onOpenMenu, workspace]);
   const cardStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType) => [
+    ({ hovered }: { hovered?: boolean }) => [
       styles.card,
-      (hovered || pressed) && styles.cardHovered,
+      Boolean(hovered) && styles.cardHovered,
       dragging && styles.cardDragging,
     ],
     [dragging],
@@ -44,6 +44,7 @@ export const BoardCard = memo(function BoardCard({
       accessibilityRole="button"
       accessibilityLabel={workspace.title ?? workspace.name}
       style={cardStyle}
+      highlightStyle={styles.cardHovered}
       testID={`board-card-${workspace.workspaceKey}`}
     >
       <View style={styles.cardRow}>

@@ -20,6 +20,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
+import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import {
@@ -44,6 +45,7 @@ const ThemedHistory = withUnistyles(History);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
+const historyIconProps = densityIconProps("sm", mutedColorMapping);
 
 const MENU_ICON_SIZE = 14;
 const PROVIDER_ICON_SIZE = 16;
@@ -308,7 +310,7 @@ function RowHistoryButton({
       accessibilityLabel="View run history"
       testID={`schedule-row-history-${scheduleId}`}
     >
-      <ThemedHistory size={14} uniProps={mutedColorMapping} />
+      <ThemedHistory uniProps={historyIconProps} />
     </Pressable>
   );
 }
@@ -524,8 +526,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   historyButton: {
-    width: 28,
-    height: 28,
+    width: density.iconButton,
+    height: density.iconButton,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",

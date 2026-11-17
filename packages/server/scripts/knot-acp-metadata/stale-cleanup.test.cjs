@@ -17,7 +17,6 @@ function deadPid() {
   return child.pid;
 }
 
-
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -81,7 +80,13 @@ test("live owners and their MCP configs survive at seven days and beyond", () =>
   try {
     const fixedNow = () => 1800000000000;
     const dirs = [7, 8, 30].map((days) => {
-      const dir = makeDir(root, `${DEFAULT_PREFIX}alive-${days}`, days * DAY, fixedNow, process.pid);
+      const dir = makeDir(
+        root,
+        `${DEFAULT_PREFIX}alive-${days}`,
+        days * DAY,
+        fixedNow,
+        process.pid,
+      );
       fs.writeFileSync(path.join(dir, "mcp-config.json"), '{"mcpServers":{}}');
       const stamp = new Date(fixedNow() - days * DAY);
       fs.utimesSync(dir, stamp, stamp);

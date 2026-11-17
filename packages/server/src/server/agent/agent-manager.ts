@@ -98,7 +98,7 @@ import {
   type PendingForegroundRun,
 } from "./agent-run-state.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
-import { startAgentRun } from "./agent-prompt.js";
+import { AgentTurnBusyError, startAgentRun } from "./agent-prompt.js";
 import {
   formatSystemNotificationPrompt,
   isSystemInjectedEnvelope,
@@ -4181,26 +4181,23 @@ export class AgentManager {
     const liveSegment = this.getLastAssistantMessageSegmentFromTimeline(
       this.timelineStore.getRows(agentId),
     );
-    if (!this.durableTimelineStore) {
+    if (!this.durableTimelineStore || !this.durableTimelineAgents.get(agentId)) {
       return liveSegment?.text ?? null;
     }
-    if (!liveSegment) {
-      return await this.durableTimelineStore.getLastAssistantMessage(agentId);
-    }
-    if (!liveSegment.startsAtBeginning) {
-      return liveSegment.text;
-    }
-    const lastDurableItem = await this.durableTimelineStore.getLastItem(agentId);
-    if (lastDurableItem?.type !== "assistant_message") {
-      return liveSegment.text;
-    }
-    const durableMessage = await this.durableTimelineStore.getLastAssistantMessage(agentId);
-    return durableMessage ? `${durableMessage}${liveSegment.text}` : liveSegment.text;
+    // Durable-timeline agents seed committed rows into `timelineStore` on register, so
+    // `liveSegment` already covers the full history without concatenating `durableMessage`.
+    return liveSegment?.text ?? (await this.durableTimelineStore.getLastAssistantMessage(agentId));
   }
 
   private async getLastItemFromStores(agentId: string): Promise<AgentTimelineItem | null> {
     const lastLiveItem = this.timelineStore.getLastItem(agentId);
-    return lastLiveItem ?? (await this.durableTimelineStore?.getLastItem(agentId)) ?? null;
+    if (lastLiveItem) {
+      return lastLiveItem;
+    }
+    if (!this.durableTimelineStore || !this.durableTimelineAgents.get(agentId)) {
+      return null;
+    }
+    return await this.durableTimelineStore.getLastItem(agentId);
   }
 
   async waitForAgentEvent(
@@ -5929,6 +5926,7 @@ export class AgentManager {
       state.timer = null;
       state.awaitingStart = true;
       void this.fireTurnRecovery(agent.id).catch((error) => {
+        this.cancelScheduledTurnRecovery(agent.id);
         this.logger.warn(
           { err: error, agentId: agent.id },
           "agent.manager.turn_recovery.fire_failed",
@@ -5960,15 +5958,23 @@ export class AgentManager {
       this.cancelScheduledTurnRecovery(agentId);
       return;
     }
-    await startAgentRun(
-      this,
-      agentId,
-      formatSystemNotificationPrompt(AUTO_CONTINUE_PROMPT),
-      this.logger,
-      // Steer covers the race between the guard above and dispatch: a turn
-      // started in between absorbs the continuation instead of racing it.
-      { replaceRunning: false, activeTurnBehavior: "steer" },
-    );
+    try {
+      await startAgentRun(
+        this,
+        agentId,
+        formatSystemNotificationPrompt(AUTO_CONTINUE_PROMPT),
+        this.logger,
+        // `idleOnly: true` ensures a turn started in the window after the guard above
+        // aborts recovery cleanly instead of replacing/interrupting the new turn.
+        { replaceRunning: false, idleOnly: true },
+      );
+    } catch (error) {
+      if (error instanceof AgentTurnBusyError) {
+        this.cancelScheduledTurnRecovery(agentId);
+        return;
+      }
+      throw error;
+    }
   }
 
   private cancelScheduledTurnRecovery(agentId: string): void {

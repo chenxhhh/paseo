@@ -13,10 +13,12 @@ import {
   type CreateWorktreeCoreInput,
 } from "./worktree-core.js";
 import {
+  type CreatedWorktree,
   mapWorkspaceRelativeCwdToWorktree,
   rollbackCreatedPaseoWorktree,
   seedPaseoConfigFile,
   validateBranchSlug,
+  waitForDeferredWorktreePreparation,
   type WorktreeConfig,
 } from "../utils/worktree.js";
 import { getCurrentBranch, localBranchExists, renameCurrentBranch } from "../utils/checkout-git.js";
@@ -41,7 +43,7 @@ export interface CreatePaseoWorktreeInput extends CreateWorktreeCoreInput {
 }
 
 export interface CreatePaseoWorktreeResult {
-  worktree: WorktreeConfig;
+  worktree: WorktreeConfig & Pick<CreatedWorktree, "preparation">;
   intent: WorktreeCreationIntent;
   workspace: PersistedWorkspaceRecord;
   repoRoot: string;
@@ -67,6 +69,39 @@ export interface CreatePaseoWorktreeDeps extends CreateWorktreeCoreDeps {
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "createWorkspaceForWorktree">;
 }
 
+const deferredPaseoWorktreePreparations = new Map<string, Promise<void>>();
+const DEFERRED_FAILED_PREPARATION_RETENTION_MS = 60_000;
+
+/**
+ * Waits for a `worktree.checkout: "deferred"` Paseo worktree to finish background
+ * materialization, its `worktree.create.after` hook, subdirectory verification, and
+ * `paseo.json` seeding. Falls back to `waitForDeferredWorktreePreparation` for worktrees
+ * created outside `createPaseoWorktree`.
+ */
+export async function waitForDeferredPaseoWorktree(
+  worktreePath: string,
+  timeoutMs = 15 * 60_000,
+): Promise<void> {
+  const key = resolve(worktreePath);
+  const pending = deferredPaseoWorktreePreparations.get(key);
+  if (!pending) {
+    await waitForDeferredWorktreePreparation(worktreePath, timeoutMs);
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Timed out after ${timeoutMs}ms waiting for worktree checkout`)),
+      timeoutMs,
+    );
+  });
+  try {
+    await Promise.race([pending, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function createPaseoWorktree(
   input: CreatePaseoWorktreeInput,
   deps: CreatePaseoWorktreeDeps,
@@ -80,31 +115,46 @@ async function createPaseoWorktreeWithPriority(
 ): Promise<CreatePaseoWorktreeResult> {
   const workspaceCwdPlan = await planWorkspaceCwdForWorktree(input.cwd, deps.workspaceGitService);
   const createdWorktree = await createWorktreeCore(input, deps);
+  const isDeferredPreparation = createdWorktree.worktree.preparation === "pending";
+  // Capture the underlying deferred checkout promise immediately so fast settlement or
+  // failure does not drop out of `utils/worktree`'s tracking map before provisioning completes.
+  const deferredCheckoutPromise = isDeferredPreparation
+    ? waitForDeferredWorktreePreparation(createdWorktree.worktree.worktreePath)
+    : null;
+  deferredCheckoutPromise?.catch(() => undefined);
+
   try {
-    if (createdWorktree.created) {
-      await deps.lifecycle?.wait("worktree.create.after", {
-        worktree: {
-          path: createdWorktree.worktree.worktreePath,
-          branch: createdWorktree.worktree.branchName,
-          sourceCheckout: workspaceCwdPlan.sourceCheckout,
-        },
-      });
-    }
     await maybeMarkFirstAgentBranchAutoNameEligible({ createdWorktree, input });
     const workspaceCwd = mapWorkspaceRelativeCwdToWorktree({
       relativeWorkspaceCwd: workspaceCwdPlan.relativeWorkspaceCwd,
       targetWorktreePath: createdWorktree.worktree.worktreePath,
     });
-    if (!(await isDirectory(workspaceCwd))) {
-      throw new Error(`Selected project directory is missing from the worktree: ${workspaceCwd}`);
+
+    const finalizeWorktreeDirectory = async (): Promise<void> => {
+      if (createdWorktree.created) {
+        await deps.lifecycle?.wait("worktree.create.after", {
+          worktree: {
+            path: createdWorktree.worktree.worktreePath,
+            branch: createdWorktree.worktree.branchName,
+            sourceCheckout: workspaceCwdPlan.sourceCheckout,
+          },
+        });
+      }
+      if (!(await isDirectory(workspaceCwd))) {
+        throw new Error(`Selected project directory is missing from the worktree: ${workspaceCwd}`);
+      }
+      if (createdWorktree.created) {
+        await seedPaseoConfigFile({
+          sourceCwd: workspaceCwdPlan.inputCwd,
+          targetCwd: workspaceCwd,
+        });
+      }
+    };
+
+    if (!isDeferredPreparation) {
+      await finalizeWorktreeDirectory();
     }
 
-    if (createdWorktree.created) {
-      await seedPaseoConfigFile({
-        sourceCwd: workspaceCwdPlan.inputCwd,
-        targetCwd: workspaceCwd,
-      });
-    }
     const workspace = await deps.workspaceProvisioning.createWorkspaceForWorktree({
       sourceCwd: workspaceCwdPlan.inputCwd,
       projectId: input.projectId,
@@ -133,6 +183,32 @@ async function createPaseoWorktreeWithPriority(
     });
 
     deps.github.invalidate({ cwd: createdWorktree.worktree.worktreePath });
+
+    if (isDeferredPreparation && deferredCheckoutPromise) {
+      const worktreeKey = resolve(createdWorktree.worktree.worktreePath);
+      const preparationTask = (async () => {
+        await deferredCheckoutPromise;
+        await finalizeWorktreeDirectory();
+      })();
+      deferredPaseoWorktreePreparations.set(worktreeKey, preparationTask);
+      void (async () => {
+        try {
+          await preparationTask;
+          if (deferredPaseoWorktreePreparations.get(worktreeKey) === preparationTask) {
+            deferredPaseoWorktreePreparations.delete(worktreeKey);
+          }
+        } catch {
+          // Retain rejected preparations briefly so background setup queued on
+          // setTimeout(..., 0) or manual setup retries still surface the failure.
+          const timer = setTimeout(() => {
+            if (deferredPaseoWorktreePreparations.get(worktreeKey) === preparationTask) {
+              deferredPaseoWorktreePreparations.delete(worktreeKey);
+            }
+          }, DEFERRED_FAILED_PREPARATION_RETENTION_MS);
+          timer.unref();
+        }
+      })();
+    }
 
     return {
       worktree: createdWorktree.worktree,

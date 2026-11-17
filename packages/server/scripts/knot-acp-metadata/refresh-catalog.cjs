@@ -2,9 +2,7 @@
 const { loadCatalog } = require("./catalog-cache.cjs");
 async function main(argv) {
   if (argv.length !== 2 || argv[0] !== "--config")
-    throw new Error(
-      "Usage: node refresh-catalog.cjs --config SOURCE_YAML_PATH",
-    );
+    throw new Error("Usage: node refresh-catalog.cjs --config SOURCE_YAML_PATH");
   const result = await loadCatalog({
     source: argv[1],
     refresh: true,

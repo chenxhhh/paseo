@@ -1212,7 +1212,7 @@ function WorkspaceRowInner({
                   onTogglePin={onTogglePin}
                 />
               </SidebarWorkspaceRowContent>
-              <WorkspaceAgentRows agents={workspace.activeAgents} />
+              <WorkspaceAgentRows agents={workspace.activeAgents} backdrop={backdrop} />
             </SidebarWorkspaceContextMenu>
           </View>
         );
@@ -1745,6 +1745,11 @@ function ProjectBlock({
     [renderWorkspaceRow],
   );
 
+  const renderStaticWorktreeWorkspace = useCallback(
+    (item: SidebarWorkspacePlacement) => renderWorkspaceRow(item, { inSubgroup: true }),
+    [renderWorkspaceRow],
+  );
+
   const handleWorkspaceDragEnd = useCallback(
     (workspaces: SidebarWorkspacePlacement[]) => {
       onWorkspaceReorder(project.viewKey, workspaces);
@@ -1872,8 +1877,10 @@ function ProjectBlock({
               key={group.key}
               group={group}
               collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+              manualSort={manualSort}
               onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
               renderItem={renderWorktreeWorkspace}
+              renderStaticItem={renderStaticWorktreeWorkspace}
               onDragEnd={handleWorktreeGroupDragEnd}
               extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
               selection={selectionEnabled ? activeWorkspaceSelection : null}

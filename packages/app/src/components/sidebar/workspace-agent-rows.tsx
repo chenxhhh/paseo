@@ -4,6 +4,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusRing } from "@/components/status-ring";
 import { formatCompactTimeAgo } from "@/utils/time";
+import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceAgentRowSummary } from "@/utils/workspace-agent-rows";
 
 /**
@@ -15,9 +16,11 @@ import type { WorkspaceAgentRowSummary } from "@/utils/workspace-agent-rows";
  */
 export const WorkspaceAgentRows = memo(function WorkspaceAgentRows({
   agents,
+  backdrop,
   onAgentPress,
 }: {
   agents: readonly WorkspaceAgentRowSummary[];
+  backdrop: SidebarSurfaceBackdrop;
   /** Activating a row goes where the workspace's agent list lives. */
   onAgentPress?: (agent: WorkspaceAgentRowSummary) => void;
 }) {
@@ -28,7 +31,12 @@ export const WorkspaceAgentRows = memo(function WorkspaceAgentRows({
   return (
     <View style={styles.container} testID="sidebar-workspace-agent-rows">
       {agents.map((agent) => (
-        <AgentActivityRow key={agent.agentId} agent={agent} onPress={onAgentPress} />
+        <AgentActivityRow
+          key={agent.agentId}
+          agent={agent}
+          backdrop={backdrop}
+          onPress={onAgentPress}
+        />
       ))}
     </View>
   );
@@ -36,13 +44,17 @@ export const WorkspaceAgentRows = memo(function WorkspaceAgentRows({
 
 function AgentActivityRow({
   agent,
+  backdrop,
   onPress,
 }: {
   agent: WorkspaceAgentRowSummary;
+  backdrop: SidebarSurfaceBackdrop;
   onPress?: (agent: WorkspaceAgentRowSummary) => void;
 }) {
   const label = agent.title ?? "Agent";
   const time = formatCompactTimeAgo(agent.activityAt);
+  const isHoverBackdrop = backdrop === "surfaceSidebarHover";
+  const isSelectedBackdrop = backdrop === "surfaceSidebarSelected";
   // Declared before any conditional return so the hook order never varies.
   const handlePress = useCallback(() => {
     onPress?.(agent);
@@ -57,10 +69,25 @@ function AgentActivityRow({
           <View style={[styles.dot, activityDotStyle(agent.bucket)]} />
         )}
       </View>
-      <Text style={styles.title} numberOfLines={1}>
+      <Text
+        style={[
+          styles.title,
+          isHoverBackdrop && styles.foregroundHovered,
+          isSelectedBackdrop && styles.foregroundSelected,
+        ]}
+        numberOfLines={1}
+      >
         {label}
       </Text>
-      <Text style={styles.time}>{time}</Text>
+      <Text
+        style={[
+          styles.time,
+          isHoverBackdrop && styles.foregroundHovered,
+          isSelectedBackdrop && styles.foregroundSelected,
+        ]}
+      >
+        {time}
+      </Text>
     </View>
   );
 
@@ -137,5 +164,11 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     opacity: 0.7,
     flexShrink: 0,
+  },
+  foregroundHovered: {
+    color: theme.colors.foregroundSidebarHover,
+  },
+  foregroundSelected: {
+    color: theme.colors.foregroundSidebarSelected,
   },
 }));

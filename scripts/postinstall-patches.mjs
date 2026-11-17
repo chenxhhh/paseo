@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join, relative } from "node:path";
+import { delimiter, join, relative, resolve } from "node:path";
 
 // In CI we often install a single workspace (e.g. server/relay/website). Only apply patches
 // when the patched dependency is actually present.
@@ -118,6 +118,15 @@ const patchFiles = readdirSync("patches").filter((file) => file.endsWith(".patch
 
 const isWindows = process.platform === "win32";
 const cmd = isWindows ? "patch-package.cmd" : "patch-package";
+const localBinDir = resolve("node_modules", ".bin");
+const envPath = process.env.PATH ?? "";
+const effectivePath = existsSync(join(localBinDir, cmd))
+  ? `${localBinDir}${delimiter}${envPath}`
+  : envPath;
+const hasPatchPackage = effectivePath
+  .split(delimiter)
+  .filter(Boolean)
+  .some((dir) => existsSync(join(dir, cmd)));
 
 let failed = false;
 for (const [index, { nodeModulesPath, patchPrefix, cwd = "." }] of installedPackages.entries()) {
@@ -146,6 +155,11 @@ for (const [index, { nodeModulesPath, patchPrefix, cwd = "." }] of installedPack
 process.exit(failed ? 1 : 0);
 
 function applyPatches(cwd, files, index) {
+  if (!hasPatchPackage) {
+    console.error("postinstall-patches: patch-package failed to spawn: ENOENT");
+    return "unavailable";
+  }
+
   const tempPatchDir = join(".tmp", `postinstall-patches-${process.pid}-${index}`);
   mkdirSync(tempPatchDir, { recursive: true });
   for (const patchFile of files) {
@@ -156,6 +170,7 @@ function applyPatches(cwd, files, index) {
   try {
     result = spawnSync(cmd, ["--patch-dir", relative(cwd, tempPatchDir), "--error-on-fail"], {
       cwd,
+      env: { ...process.env, PATH: effectivePath },
       shell: isWindows,
       stdio: "inherit",
       windowsHide: true,

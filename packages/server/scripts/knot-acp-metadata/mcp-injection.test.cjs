@@ -16,7 +16,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const yaml = require("js-yaml");
+const yaml = require("yaml");
 const { launch } = require("./index.cjs");
 
 const STUB_CLI = [
@@ -55,7 +55,7 @@ async function runLaunch(servers, extraEnv, realRegistryEntries) {
   try {
     fs.writeFileSync(path.join(stubDir, "acp"), STUB_CLI);
     const fixture = path.join(outDir, "source-config.yaml");
-    const sourceBody = yaml.dump({
+    const sourceBody = yaml.stringify({
       manager: { server_url: "http://127.0.0.1:9/upstream" },
       knot: { url: "https://knot.invalid/knot" },
     });
@@ -90,7 +90,7 @@ async function runLaunch(servers, extraEnv, realRegistryEntries) {
     process.chdir(prevCwd);
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
     const audit = JSON.parse(fs.readFileSync(auditPath, "utf8"));
-    const config = yaml.load(snapshot.files["config.yaml"]);
+    const config = yaml.parse(snapshot.files["config.yaml"]);
     return {
       code,
       snapshot,

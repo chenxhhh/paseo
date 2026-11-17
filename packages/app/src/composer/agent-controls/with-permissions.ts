@@ -1,16 +1,18 @@
-import type { AgentFeature } from "@getpaseo/protocol/agent-types";
+import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 
 export function usesKnotCliPermissions(provider: string): boolean {
   return provider === "with" || provider === "with-metadata";
 }
 
-export function visiblePermissionFeatures(
+export function resolveEffectiveOptionControls(
+  optionControls: ComposerOptionControls | undefined,
   provider: string,
-  features: AgentFeature[] | undefined,
-): AgentFeature[] | undefined {
-  return usesKnotCliPermissions(provider)
-    ? features?.filter((feature) => feature.id !== "auto_accept")
-    : features;
+): ComposerOptionControls | undefined {
+  if (!optionControls || !usesKnotCliPermissions(provider)) return optionControls;
+  return {
+    ...optionControls,
+    controls: optionControls.controls.filter((control) => control.key !== "auto_accept"),
+  };
 }
 
 export function knotCliPermissionNotice(provider: string, language: string): string | null {

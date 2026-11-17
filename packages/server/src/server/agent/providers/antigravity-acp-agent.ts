@@ -19,11 +19,11 @@ export interface AntigravityACPAgentClientOptions {
   label?: string;
 }
 
-const ANTIGRAVITY_BINARY_REGEX = /^agy(?:\.(?:exe|cmd|bat))?$/i;
+const ANTIGRAVITY_BINARY_REGEX = /^agy(?:-acp)?(?:\.(?:exe|cmd|bat))?$/i;
 
 export function isAntigravityACPProvider(providerId: string, command: readonly string[]): boolean {
   const normalizedId = providerId.trim().toLowerCase();
-  if (normalizedId === "antigravity" || normalizedId === "agy") {
+  if (normalizedId === "antigravity" || normalizedId === "agy" || normalizedId === "agy-acp") {
     return true;
   }
   const executable = command[0]?.trim();
