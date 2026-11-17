@@ -42,17 +42,17 @@ export function buildWorkspaceDraftAgentConfig(input: {
   modeId?: string;
   model?: string;
   thinkingOptionId?: string;
-  featureValues?: Record<string, unknown>;
+  providerOptions?: Record<string, unknown>;
 }): AgentSessionConfig {
-  const hasFeatureValues =
-    input.featureValues !== undefined && Object.keys(input.featureValues).length > 0;
+  const hasProviderOptions =
+    input.providerOptions !== undefined && Object.keys(input.providerOptions).length > 0;
   return {
     provider: input.provider,
     cwd: input.cwd,
     ...(input.modeId ? { modeId: input.modeId } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-    ...(hasFeatureValues ? { featureValues: input.featureValues } : {}),
+    ...(hasProviderOptions ? { providerOptions: input.providerOptions } : {}),
   };
 }
 

@@ -12,7 +12,7 @@ describe("workspace-draft-agent-config", () => {
     clearDraftRequestIdempotencyKeys();
   });
 
-  it("builds chat-only config for workspace draft agents and omits empty featureValues", () => {
+  it("builds chat-only config for workspace draft agents and omits empty providerOptions", () => {
     expect(
       buildWorkspaceDraftAgentConfig({
         provider: "codex",
@@ -20,7 +20,7 @@ describe("workspace-draft-agent-config", () => {
         modeId: "auto",
         model: "gpt-5.4",
         thinkingOptionId: "high",
-        featureValues: {},
+        providerOptions: {},
       }),
     ).toEqual({
       provider: "codex",
@@ -57,7 +57,7 @@ describe("workspace-draft-agent-config", () => {
           cwd: "/worktrees/ws_1",
           modeId: "creator",
           model: "glm-5",
-          featureValues: {},
+          providerOptions: {},
         },
         initialPrompt: "hello world",
         clientMessageId: "draft_1:initial-message",
@@ -159,7 +159,7 @@ describe("workspace-draft-agent-config", () => {
       draftId: "draft_standalone",
       request: {
         workspaceId: "ws_1",
-        config: { provider: "custom", cwd: "/repo", modeId: "creator", featureValues: {} },
+        config: { provider: "custom", cwd: "/repo", modeId: "creator", providerOptions: {} },
         initialPrompt: "  hello ",
         clientMessageId: "draft_standalone:initial-message",
       },

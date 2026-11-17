@@ -121,9 +121,14 @@ export function WorktreeGroupSection({
   useNestable: boolean;
   dragGestureHostPresented?: boolean;
 }) {
-  const { leadingItem, visibleItems, expanded, canToggle, toggleExpanded } = useLimitedSidebarGroup({
+  const [expanded, setExpanded] = useState(false);
+  const toggleExpanded = useCallback(() => {
+    setExpanded((prev) => !prev);
+  }, []);
+  const { leadingItem, visibleItems, canToggle } = useLimitedSidebarGroup({
     items: group.workspaces,
     selection,
+    expanded,
     policy,
   });
   const displayedItems = useMemo(

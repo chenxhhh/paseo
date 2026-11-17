@@ -3641,7 +3641,7 @@ diff --git a/node_modules/react-native-enriched-markdown/src/web/styles.ts b/nod
      color: code.color,
      backgroundColor: code.backgroundColor,
      border: `1px solid ${code.borderColor}`,
-@@ -532,16 +535,20 @@ function tableHeaderCellStyle(
+@@ -532,18 +535,22 @@ function tableHeaderCellStyle(
      padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
      border: `${table.borderWidth}px solid ${table.borderColor}`,
      textAlign: resolveColumnAlign(align),
