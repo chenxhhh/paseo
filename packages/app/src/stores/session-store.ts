@@ -1,6 +1,7 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
+import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
@@ -8,6 +9,7 @@ import {
   appendSubmittedUserMessage,
   handoffCreatedAgentUserMessageToStream,
   removeSubmittedUserMessage,
+  type ProviderSwitchItem,
   type StreamItem,
   type TodoEntry,
   type UserMessageItem,
@@ -33,9 +35,11 @@ import type {
   AgentMode,
   AgentCapabilityFlags,
   AgentUsage,
+  AgentMetric,
   AgentPersistenceHandle,
 } from "@getpaseo/protocol/agent-types";
 import type {
+  AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -82,7 +86,7 @@ export interface Agent {
   id: string;
   provider: AgentProvider;
   status: AgentLifecycleStatus;
-  backgroundWork?: { count: number };
+  backgroundWork?: AgentBackgroundWorkSummary;
   turn: TurnLiveness;
   createdAt: Date;
   updatedAt: Date;
@@ -96,6 +100,8 @@ export interface Agent {
   runtimeInfo?: AgentRuntimeInfo;
   usageScopeKey?: string;
   lastUsage?: AgentUsage;
+  /** What the provider reports about the session, as label and value rows. */
+  sessionMetrics?: AgentMetric[];
   lastError?: string | null;
   title: string | null;
   cwd: string;
@@ -138,6 +144,7 @@ export interface WorkspaceDescriptor {
   labels?: string[];
   // COMPAT(workspaceUserStatus): old daemons omit the assignment.
   userStatus?: string | null;
+  metadata?: Record<string, JsonValue>;
   status: WorkspaceDescriptorPayload["status"];
   statusEnteredAt: Date | null;
   archivingAt: string | null;
@@ -178,7 +185,7 @@ export function normalizeWorkspaceDescriptor(
     projectKind: payload.projectKind,
     workspaceKind: payload.workspaceKind,
     background: payload.background ?? false,
-    parentWorkspaceId: payload.parentWorkspaceId,
+    parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
     pinnedAt: payload.pinnedAt ?? null,
@@ -186,6 +193,7 @@ export function normalizeWorkspaceDescriptor(
     labels: payload.labels ?? [],
     // COMPAT(workspaceUserStatus): old daemons omit the assignment.
     userStatus: payload.userStatus ?? null,
+    metadata: payload.metadata ?? {},
     status: payload.status,
     statusEnteredAt,
     archivingAt: payload.archivingAt ?? null,
@@ -297,6 +305,7 @@ export interface DaemonServerInfo {
   serverId: string;
   hostname: string | null;
   version: string | null;
+  machineKind?: string | null;
   desktopManaged?: boolean;
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
@@ -307,6 +316,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     serverId: serverInfo.serverId,
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
+    ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
@@ -319,11 +329,18 @@ export interface AgentTimelineCursorState {
   epoch: string;
   startSeq: number;
   endSeq: number;
+  activeSegmentStartSeq?: number;
   retainedRanges?: Array<{
     startSeq: number;
     endSeq: number;
     hasOlder?: boolean;
   }>;
+}
+
+/** The latest conversation rewind applied to an agent's history, by its sequence number. */
+export interface AgentTimelineRewind {
+  epoch: string;
+  seq: number;
 }
 
 export type AgentTimelineState =
@@ -336,6 +353,37 @@ export type AgentTimelineState =
       older: "available" | "none";
       newer: "available" | "none";
     };
+
+/** The agent's cached history has been read, so a cold timeline now waits on the host. */
+export function hasRestoredCachedTimeline(
+  session: SessionState | undefined,
+  agentId: string,
+): boolean {
+  return session?.agentCachedTimelineRestored.get(agentId) === true;
+}
+
+/** What a loading agent pane waits for, and whether the cache can still answer or only the host. */
+export interface AgentLoadingWait {
+  waitingFor: "agent" | "history";
+  source: "cache" | "host";
+}
+
+export function selectAgentLoadingWait(
+  session: SessionState | undefined,
+  agentId: string,
+): AgentLoadingWait {
+  const hasAgent = Boolean(session?.agents.has(agentId) || session?.agentDetails.has(agentId));
+  if (!hasAgent) {
+    return {
+      waitingFor: "agent",
+      source: session?.hasRestoredCachedDirectory ? "host" : "cache",
+    };
+  }
+  return {
+    waitingFor: "history",
+    source: hasRestoredCachedTimeline(session, agentId) ? "host" : "cache",
+  };
+}
 
 export function selectAgentTimelineState(
   session: SessionState | undefined,
@@ -483,6 +531,8 @@ export interface SessionState {
   hasHydratedAgents: boolean;
   hasHydratedWorkspaces: boolean;
   hasWorkspaceDirectorySnapshot: boolean;
+  /** The cached directory has been read, so whatever it holds is in this session. */
+  hasRestoredCachedDirectory: boolean;
 
   // Audio state
   isPlayingAudio: boolean;
@@ -500,10 +550,12 @@ export interface SessionState {
   agentTimelineUnsettledTurn: Map<string, UnsettledTurn>;
   agentTimelineHasOlder: Map<string, boolean>;
   agentTimelineHasNewer: Map<string, boolean>;
+  agentTimelineLatestRewind: Map<string, AgentTimelineRewind>;
   agentTimelineOlderFetchInFlight: Map<string, boolean>;
   historySyncGeneration: number;
   agentHistorySyncGeneration: Map<string, number>;
   agentAuthoritativeHistoryApplied: Map<string, boolean>;
+  agentCachedTimelineRestored: Map<string, boolean>;
 
   // Initializing agents (used for UI loading state)
   initializingAgents: Map<string, boolean>;
@@ -532,6 +584,7 @@ export interface SessionState {
     string,
     Array<{ id: string; text: string; attachments: ComposerAttachment[] }>
   >;
+  queuedSendErrors: Map<string, string>;
 }
 
 // Global store state
@@ -590,6 +643,7 @@ interface SessionStoreActions {
     serverId: string,
     agentId: string,
     message: UserMessageItem,
+    options?: { providerSwitch?: ProviderSwitchItem },
   ) => void;
   acceptAgentMessageSubmission: (
     serverId: string,
@@ -607,6 +661,8 @@ interface SessionStoreActions {
     message: UserMessageItem,
   ) => boolean;
   clearAgentStreamHead: (serverId: string, agentId: string) => void;
+  /** Drops every piece of one chat's resident transcript: rows, cursors, paging and sync marks. */
+  releaseAgentTimeline: (serverId: string, agentId: string) => void;
   setAgentTimelineCursor: (
     serverId: string,
     state:
@@ -620,6 +676,12 @@ interface SessionStoreActions {
   setAgentTimelineHasNewer: (
     serverId: string,
     state: Map<string, boolean> | ((prev: Map<string, boolean>) => Map<string, boolean>),
+  ) => void;
+  /** Records a rewind applied to the agent's history; an older one of the same history is ignored. */
+  recordAgentTimelineRewind: (
+    serverId: string,
+    agentId: string,
+    rewind: AgentTimelineRewind,
   ) => void;
   setAgentTimelineOlderFetchInFlight: (
     serverId: string,
@@ -717,11 +779,14 @@ interface SessionStoreActions {
           prev: Map<string, Array<{ id: string; text: string; attachments: ComposerAttachment[] }>>,
         ) => Map<string, Array<{ id: string; text: string; attachments: ComposerAttachment[] }>>),
   ) => void;
+  setQueuedSendError: (serverId: string, agentId: string, error: string | null) => void;
 
   // Hydration
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
   setHasWorkspaceDirectorySnapshot: (serverId: string, available: boolean) => void;
+  markCachedDirectoryRestored: (serverId: string) => void;
+  markCachedTimelineRestored: (serverId: string, agentId: string) => void;
 
   // Agent directory (derived from agents)
   getAgentDirectory: (serverId: string) => AgentDirectoryEntry[] | undefined;
@@ -746,6 +811,7 @@ function createInitialSessionState(
     hasHydratedAgents: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
+    hasRestoredCachedDirectory: false,
     isPlayingAudio: false,
     focusedAgentId: null,
     focusedTerminalId: null,
@@ -757,10 +823,12 @@ function createInitialSessionState(
     agentTimelineUnsettledTurn: new Map(),
     agentTimelineHasOlder: new Map(),
     agentTimelineHasNewer: new Map(),
+    agentTimelineLatestRewind: new Map(),
     agentTimelineOlderFetchInFlight: new Map(),
     historySyncGeneration: 0,
     agentHistorySyncGeneration: new Map(),
     agentAuthoritativeHistoryApplied: new Map(),
+    agentCachedTimelineRestored: new Map(),
     initializingAgents: new Map(),
     agents: new Map(),
     workspaceAgentActivity: new Map(),
@@ -772,6 +840,7 @@ function createInitialSessionState(
     pendingPermissions: new Map(),
     fileExplorer: new Map(),
     queuedMessages: new Map(),
+    queuedSendErrors: new Map(),
   };
 }
 
@@ -793,6 +862,7 @@ function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
   nextVersion: string | null;
+  nextMachineKind: string | null;
   nextDesktopManaged: boolean | undefined;
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
@@ -802,16 +872,19 @@ function isSessionServerInfoUnchanged(input: {
     currentServerInfo,
     nextHostname,
     nextVersion,
+    nextMachineKind,
     nextDesktopManaged,
     nextCapabilities,
     nextFeatures,
   } = input;
   const prevHostname = currentServerInfo?.hostname?.trim() || null;
   const prevVersion = currentServerInfo?.version?.trim() || null;
+  const prevMachineKind = currentServerInfo?.machineKind?.trim() || null;
   return (
     currentServerInfo?.serverId === input.nextServerId &&
     prevHostname === nextHostname &&
     prevVersion === nextVersion &&
+    prevMachineKind === nextMachineKind &&
     currentServerInfo?.desktopManaged === nextDesktopManaged &&
     areServerCapabilitiesEqual(currentServerInfo?.capabilities, nextCapabilities) &&
     areServerInfoFeaturesEqual(currentServerInfo?.features, nextFeatures)
@@ -865,6 +938,7 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
+        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -949,6 +1023,7 @@ export const useSessionStore = create<SessionStore>()(
 
           const nextHostname = info.hostname?.trim() || null;
           const nextVersion = info.version?.trim() || null;
+          const nextMachineKind = info.machineKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
@@ -958,6 +1033,7 @@ export const useSessionStore = create<SessionStore>()(
               currentServerInfo: session.serverInfo,
               nextHostname,
               nextVersion,
+              nextMachineKind,
               nextDesktopManaged,
               nextCapabilities,
               nextFeatures,
@@ -977,6 +1053,7 @@ export const useSessionStore = create<SessionStore>()(
                   serverId: info.serverId,
                   hostname: nextHostname,
                   version: nextVersion,
+                  ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
                   ...(nextDesktopManaged !== undefined
                     ? { desktopManaged: nextDesktopManaged }
                     : {}),
@@ -1166,7 +1243,7 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
-      beginAgentMessageSubmission: (serverId, agentId, message) => {
+      beginAgentMessageSubmission: (serverId, agentId, message, options) => {
         set((prev) => {
           const session = prev.sessions[serverId];
           if (!session) return prev;
@@ -1179,6 +1256,7 @@ export const useSessionStore = create<SessionStore>()(
             tail: currentTail,
             head: currentHead,
             message,
+            providerSwitch: options?.providerSwitch,
           });
           const submissions = beginMessageSubmission(
             session.messageSubmissions.get(agentId) ?? [],
@@ -1340,6 +1418,36 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
+      releaseAgentTimeline: (serverId, agentId) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const timelineKeys = [
+            "agentStreamTail",
+            "agentStreamHead",
+            "agentTasks",
+            "agentTimelineCursor",
+            "agentTimelineUnsettledTurn",
+            "agentTimelineHasOlder",
+            "agentTimelineHasNewer",
+            "agentTimelineOlderFetchInFlight",
+            "agentHistorySyncGeneration",
+            "agentAuthoritativeHistoryApplied",
+            "agentCachedTimelineRestored",
+          ] as const satisfies readonly (keyof SessionState)[];
+          let next: SessionState | null = null;
+          for (const key of timelineKeys) {
+            const current: Map<string, unknown> = session[key];
+            if (!current.has(agentId)) continue;
+            const without = new Map(current);
+            without.delete(agentId);
+            next = { ...(next ?? session), [key]: without };
+          }
+          if (!next) return prev;
+          return { ...prev, sessions: { ...prev.sessions, [serverId]: next } };
+        });
+      },
+
       setAgentTimelineCursor: (serverId, state) => {
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1394,6 +1502,24 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, agentTimelineHasNewer: nextState },
+            },
+          };
+        });
+      },
+
+      recordAgentTimelineRewind: (serverId, agentId, rewind) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const current = session.agentTimelineLatestRewind.get(agentId);
+          if (current && current.epoch === rewind.epoch && current.seq >= rewind.seq) return prev;
+          const next = new Map(session.agentTimelineLatestRewind);
+          next.set(agentId, rewind);
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, agentTimelineLatestRewind: next },
             },
           };
         });
@@ -1946,6 +2072,32 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
+      setQueuedSendError: (serverId, agentId, error) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) {
+            return prev;
+          }
+          const existing = session.queuedSendErrors.get(agentId) ?? null;
+          if (existing === error) {
+            return prev;
+          }
+          const next = new Map(session.queuedSendErrors);
+          if (error === null) {
+            next.delete(agentId);
+          } else {
+            next.set(agentId, error);
+          }
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, queuedSendErrors: next },
+            },
+          };
+        });
+      },
+
       // Hydration
       setHasHydratedAgents: (serverId, hydrated) => {
         set((prev) => {
@@ -1988,6 +2140,36 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, hasWorkspaceDirectorySnapshot: available },
+            },
+          };
+        });
+      },
+
+      markCachedDirectoryRestored: (serverId) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.hasRestoredCachedDirectory) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, hasRestoredCachedDirectory: true },
+            },
+          };
+        });
+      },
+
+      markCachedTimelineRestored: (serverId, agentId) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.agentCachedTimelineRestored.get(agentId) === true) return prev;
+          const restored = new Map(session.agentCachedTimelineRestored);
+          restored.set(agentId, true);
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, agentCachedTimelineRestored: restored },
             },
           };
         });

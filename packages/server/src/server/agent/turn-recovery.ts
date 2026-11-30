@@ -169,11 +169,23 @@ function endedWithDeliveredAnswer(lastTimelineItem: AgentTimelineItem | null): b
  *   failures as the last message instead of failing the turn). Numbers that
  *   merely look like status codes inside a real report do not.
  */
+/** Daemon-injected notifications/heartbeats project as synthetic tool_call rows rather than provider tool runs. */
+export function isSyntheticDaemonMessageItem(
+  item: Extract<AgentTimelineItem, { type: "tool_call" }>,
+): boolean {
+  return Boolean(
+    item.agentMessage ||
+    item.callId?.startsWith("paseo-agent-message:") ||
+    item.callId?.startsWith("paseo-change-request:") ||
+    item.callId?.startsWith("paseo-system:"),
+  );
+}
+
 function classifyCompletedToolCallEnding(
   item: Extract<AgentTimelineItem, { type: "tool_call" }>,
   hadToolActivity: boolean | undefined,
 ): TurnRecoveryDecision {
-  if (item.agentMessage) {
+  if (isSyntheticDaemonMessageItem(item)) {
     return { retryable: false };
   }
   if (item.status === "running" || item.status === "failed" || item.status === "canceled") {

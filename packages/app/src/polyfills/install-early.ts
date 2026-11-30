@@ -6,7 +6,9 @@ import { polyfillCrypto } from "./crypto";
 import { polyfillNavigator } from "./navigator";
 import { polyfillPerformanceMeasureGuard } from "./performance-measure-guard";
 import { polyfillScreenOrientation } from "./screen-orientation";
+import { configureZodJit } from "./zod-jit";
 
+configureZodJit();
 polyfillCrypto();
 polyfillNavigator();
 polyfillPerformanceMeasureGuard();

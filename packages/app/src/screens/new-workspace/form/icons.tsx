@@ -6,14 +6,14 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 
 const ThemedFolder = withUnistyles(Folder);
-const ThemedFolderGit2 = withUnistyles(FolderGit2);
 const ThemedFolderPlus = withUnistyles(FolderPlus);
+const ThemedFolderGit = withUnistyles(FolderGit2);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export const folderIcon = <ThemedFolder size={ICON_SIZE.sm} uniProps={mutedColor} />;
-export const folderGit2Icon = <ThemedFolderGit2 size={ICON_SIZE.sm} uniProps={mutedColor} />;
+export const existingWorktreeIcon = <ThemedFolderGit size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const addProjectIcon = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const branchIcon = <ThemedGitBranch size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const pullRequestIcon = <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={mutedColor} />;

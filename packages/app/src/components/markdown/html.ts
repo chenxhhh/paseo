@@ -69,9 +69,14 @@ export function normalizeMarkdownHtml(source: string): string {
     } else if ("children" in node) node.children.forEach(protectCode);
   }
   protectCode(tree);
+  // Only tables wrapped in HTML tags need blanked wrappers so mdast sees them; normal GFM tables
+  // are already tagged in htmlRanges above, so compute tableRanges whenever pipes exist.
+  const tableRanges = hasPipe ? collectTableRanges(source, codeRanges) : [];
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
-  const convert = (raw: string, offset: number, inTable: boolean): string => {
+  const convert = (raw: string, offset: number, directInTable: boolean): string => {
+    const inTable =
+      directInTable || tableRanges.some(({ start, end }) => offset >= start && offset < end);
     if (codeRanges.some(({ start, end }) => offset >= start && offset < end)) return raw;
     if (raw.startsWith("<!--")) return "";
     const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i.exec(raw);
@@ -220,7 +225,7 @@ function tableBlockBoundary(
   } else if (startsAfterBoundary || isAtTableCellStart(source, offset)) {
     return "";
   }
-  return "\v";
+  return " \u2028 ";
 }
 
 function blockBoundary(
@@ -271,7 +276,7 @@ function convertSummary(
     .join(" ");
   if (!inTable) return `**${inline}**\n\n`;
   const cleanInline = inline.replace(/\s*\r?\n\s*/g, " ");
-  const trailing = isAtTableCellEnd(source, endOffset) ? "" : "\v";
+  const trailing = isAtTableCellEnd(source, endOffset) ? "" : " \u2028 ";
   return cleanInline ? `**${cleanInline}**${trailing}` : trailing;
 }
 
@@ -289,21 +294,24 @@ function tableLayoutBoundary(
   startsAfterBoundary: boolean,
 ): string | null {
   const endOffset = offset + raw.length;
+  // Inside GFM table cells, emit ` \u2028 ` so row boundaries stay intact while giving flanking
+  // emphasis/strikethrough delimiters and URLs/autolinks whitespace boundaries on both sides before
+  // the cell-scoped parser turns ` \u2028 ` back into a `LineBreak` node.
   if (name === "br") {
     return closing || isAtTableCellStart(source, offset) || isAtTableCellEnd(source, endOffset)
       ? ""
-      : "\v";
+      : " \u2028 ";
   }
   if (name === "summary") {
     if (!closing) return "**";
-    return isAtTableCellEnd(source, endOffset) ? "**" : "**\v";
+    return isAtTableCellEnd(source, endOffset) ? "**" : "** \u2028 ";
   }
   if (name === "details") {
     const atBoundary =
       startsAfterBoundary ||
       isAtTableCellStart(source, offset) ||
       isAtTableCellEnd(source, endOffset);
-    return atBoundary ? "" : "\v";
+    return atBoundary ? "" : " \u2028 ";
   }
   if (BLOCK_TAGS.has(name)) {
     return tableBlockBoundary(source, raw, offset, closing, startsAfterBoundary);
@@ -334,4 +342,68 @@ function layoutBoundary(
   if ((name === "td" || name === "th") && closing)
     return /^<t[dh]\b/i.test(source.slice(offset + raw.length)) ? " " : "";
   return null;
+}
+
+function hasNonWhitespaceAfterNewline(value: string): boolean {
+  const lastNewline = value.lastIndexOf("\n");
+  return /[^\s]/.test(lastNewline === -1 ? value : value.slice(lastNewline + 1));
+}
+
+function isTableWrapperTag(raw: string, inCode: boolean): boolean {
+  if (inCode) return false;
+  if (raw.startsWith("<!--")) return true;
+  const name = /^<\/?([A-Za-z][A-Za-z0-9-]*)/.exec(raw)?.[1].toLowerCase();
+  return name === "summary" || name === "details" || (name !== undefined && BLOCK_TAGS.has(name));
+}
+
+function collectTableRanges(
+  source: string,
+  codeRanges: readonly { start: number; end: number }[],
+): { start: number; end: number }[] {
+  let cursor = 0;
+  let codeIndex = 0;
+  let lineHasPrefixText = false;
+  // Advance line/code state monotonically in a single forward pass so large single-line HTML tables stay O(n)
+  // while nested leading wrappers (e.g. `<details><summary>Results</summary><div>| A | B |`) follow
+  // line breaks introduced by earlier masked tags.
+  const tableSource = source.replace(HTML, (raw, offset: number) => {
+    for (let index = cursor; index < offset; index++) {
+      const code = source.charCodeAt(index);
+      if (code === 10) lineHasPrefixText = false;
+      else if (code !== 32 && code !== 9 && code !== 13) lineHasPrefixText = true;
+    }
+    cursor = offset + raw.length;
+    while (codeIndex < codeRanges.length && codeRanges[codeIndex].end <= offset) codeIndex++;
+    const inCode = codeIndex < codeRanges.length && offset >= codeRanges[codeIndex].start;
+    if (!isTableWrapperTag(raw, inCode)) {
+      if (inCode || /^<code\b/i.test(raw)) {
+        if (hasNonWhitespaceAfterNewline(raw)) lineHasPrefixText = true;
+        else if (raw.includes("\n")) lineHasPrefixText = false;
+      } else if (raw.includes("\n")) {
+        lineHasPrefixText = false;
+      }
+      return raw;
+    }
+    const blanked = raw.replace(/[^\n]/g, " ");
+    if (!lineHasPrefixText && blanked.length > 0 && !blanked.endsWith("\n")) {
+      return `${blanked.slice(0, -1)}\n`;
+    }
+    if (blanked.includes("\n")) lineHasPrefixText = false;
+    return blanked;
+  });
+  const tableRanges: { start: number; end: number }[] = [];
+  function findTables(node: Nodes) {
+    if (node.type === "table" && node.position) {
+      const start = node.position.start.offset;
+      const end = node.position.end.offset;
+      if (start !== undefined && end !== undefined) tableRanges.push({ start, end });
+    } else if ("children" in node) node.children.forEach(findTables);
+  }
+  findTables(
+    fromMarkdown(tableSource, {
+      extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
+      mdastExtensions: [gfmTableFromMarkdown()],
+    }),
+  );
+  return tableRanges;
 }

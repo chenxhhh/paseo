@@ -6,10 +6,11 @@ import type {
   PaseoToolExecutionContext,
   PaseoToolResult,
 } from "../agent/tools/types.js";
+import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 
 export interface RegisterTaskToolsOptions {
   registerTool: (
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Tool inputs are validated by the catalog before execution.
     handler: (input: any, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,

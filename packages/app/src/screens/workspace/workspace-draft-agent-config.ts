@@ -7,6 +7,7 @@ export function buildWorkspaceDraftAgentConfig(input: {
   model?: string;
   thinkingOptionId?: string;
   providerOptions?: Record<string, unknown>;
+  systemPrompt?: string;
 }): AgentSessionConfig {
   const hasProviderOptions =
     input.providerOptions !== undefined && Object.keys(input.providerOptions).length > 0;
@@ -17,5 +18,6 @@ export function buildWorkspaceDraftAgentConfig(input: {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
     ...(hasProviderOptions ? { providerOptions: input.providerOptions } : {}),
+    ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
   };
 }

@@ -65,11 +65,16 @@ vi.mock("react-native-reanimated", () => {
     return React.createElement("div", props);
   }
   Animated.View = "div";
+  Animated.createAnimatedComponent = <T,>(Component: T): T => Component;
   return {
     default: Animated,
-    Easing: { ease: "ease", inOut: (value: unknown) => value },
-    FadeIn: {},
-    FadeOut: {},
+    Easing: {
+      ease: "ease",
+      inOut: (value: unknown) => value,
+      bezier: () => (value: unknown) => value,
+    },
+    FadeIn: { duration: () => ({}) },
+    FadeOut: { duration: () => ({}) },
     Keyframe,
     interpolateColor: (value: number, _input: number[], output: string[]) =>
       value >= 1 ? output[1] : output[0],
@@ -100,6 +105,13 @@ vi.mock("react-native-gesture-handler", () => ({
 
 vi.mock("react-native-draggable-flatlist", () => ({
   NestableScrollContainer: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", null, children),
+}));
+
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAwareScrollView: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", null, children),
+  KeyboardProvider: ({ children }: { children?: React.ReactNode }) =>
     React.createElement("div", null, children),
 }));
 

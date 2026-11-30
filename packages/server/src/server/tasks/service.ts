@@ -6,7 +6,7 @@ import {
   type AgentMessageDelivery,
   formatSystemNotificationPrompt,
 } from "../agent/agent-messages/index.js";
-import { sendPromptToAgent } from "../agent/agent-prompt.js";
+import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type {
   StoredTask,
@@ -232,7 +232,7 @@ export class TaskService {
           });
           return;
         }
-        await sendPromptToAgent({
+        await sendPreparedPromptToAgent({
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
