@@ -80,6 +80,7 @@ function Stop-PaseoRepoDevProcesses {
         $_.CommandLine -and $_.CommandLine.Contains($PaseoRoot) -and (
             $_.CommandLine.Contains("supervisor-entrypoint.js") -or
             $_.CommandLine.Contains("\packages\desktop") -or
+            $_.CommandLine.Contains("expo start") -or
             $_.Name -eq "electron.exe"
         )
     }
@@ -146,6 +147,24 @@ function Test-ServerDistStale {
     return $null
 }
 
+function Test-NodeModulesStale {
+    $tscBin = Join-Path $PaseoRoot "node_modules\.bin\tsc"
+    if (-not (Test-Path $tscBin)) {
+        return "missing node_modules\.bin\tsc"
+    }
+    $rootLock = Join-Path $PaseoRoot "package-lock.json"
+    $nmLock = Join-Path $PaseoRoot "node_modules\.package-lock.json"
+    if (Test-Path $rootLock) {
+        if (-not (Test-Path $nmLock)) {
+            return "missing node_modules\.package-lock.json"
+        }
+        if ((Get-Item $rootLock).LastWriteTime -gt (Get-Item $nmLock).LastWriteTime) {
+            return "package-lock.json is newer than node_modules\.package-lock.json"
+        }
+    }
+    return $null
+}
+
 # --- Step 1: ensure deps + internal workspace dists are present ------------
 # Fresh clones / rebuilt node_modules have two traps that break the server
 # build with "tsc is not recognized" or hundreds of "Cannot find module
@@ -158,15 +177,28 @@ Write-Host "[1/4] Ensuring deps + internal packages are ready..." -ForegroundCol
 Push-Location $PaseoRoot
 try {
     $ProcExit = $null
-    # (a) missing node_modules
-    if (-not (Test-Path (Join-Path $PaseoRoot "node_modules\.bin\tsc"))) {
-        Write-Host "  node_modules missing/incomplete -> running npm install..." -ForegroundColor Yellow
-        & npm install --registry=https://mirrors.tencent.com/npm
-        $ProcExit = $LASTEXITCODE
+    $depsReinstalled = $false
+    # (a) missing or stale node_modules (e.g. package-lock.json updated after git pull/merge)
+    $nodeModulesReason = Test-NodeModulesStale
+    if ($nodeModulesReason) {
+        Write-Host "  node_modules needs sync ($nodeModulesReason)" -ForegroundColor Yellow
+        # Stop any running repo processes before touching node_modules to avoid Windows EPERM locks
+        Stop-PaseoRepoDevProcesses
+        Start-Sleep -Seconds 2
+        if (Test-Path (Join-Path $PaseoRoot "package-lock.json")) {
+            Write-Host "  running npm ci..." -ForegroundColor Yellow
+            cmd /c "npm ci"
+            $ProcExit = $LASTEXITCODE
+        } else {
+            Write-Host "  running npm install..." -ForegroundColor Yellow
+            cmd /c "npm install --registry=https://mirrors.tencent.com/npm"
+            $ProcExit = $LASTEXITCODE
+        }
         if ($ProcExit -ne 0) {
-            Write-Host "  npm install failed (exit $ProcExit). Aborting." -ForegroundColor Red
+            Write-Host "  dependency install failed (exit $ProcExit). Aborting." -ForegroundColor Red
             exit 1
         }
+        $depsReinstalled = $true
     } else {
         Write-Host "  node_modules OK" -ForegroundColor Gray
     }
@@ -245,13 +277,14 @@ try {
 # Desktop daemon loads packages/server/dist, not TypeScript. A stale dist is
 # why provider probes (e.g. Cursor) keep failing after source fixes.
 Write-Host "[2/4] Checking @getpaseo/server dist..." -ForegroundColor Yellow
-$staleReason = Test-ServerDistStale
+$staleReason = if ($depsReinstalled) { "dependencies were reinstalled" } else { Test-ServerDistStale }
 if ($staleReason) {
     Write-Host "  stale: $staleReason" -ForegroundColor Yellow
-    Write-Host "  rebuilding @getpaseo/server..." -ForegroundColor Yellow
+    $buildCmd = if ($depsReinstalled) { "npm run build:server:clean" } else { "npm run build --workspace=@getpaseo/server" }
+    Write-Host "  rebuilding ($buildCmd)..." -ForegroundColor Yellow
     Push-Location $PaseoRoot
     try {
-        npm run build --workspace=@getpaseo/server
+        cmd /c $buildCmd
         if ($LASTEXITCODE -ne 0) {
             Write-Host "Server dist check/build failed. Aborting." -ForegroundColor Red
             exit 1
