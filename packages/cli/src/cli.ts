@@ -251,13 +251,6 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/schedule/index.js")).createScheduleCommand(),
   },
   {
-    name: "task",
-    args: [],
-    description:
-      "Inspect agent coordination tasks, resolve decision gates, and answer agent questions",
-    load: async () => (await import("./commands/task/index.js")).createTaskCommand(),
-  },
-  {
     name: "heartbeat",
     args: [],
     description: "Manage this agent's heartbeats",

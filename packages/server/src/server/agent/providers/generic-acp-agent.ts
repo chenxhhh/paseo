@@ -8,7 +8,6 @@ import {
   type ACPConfigFeatureOption,
   DEFAULT_ACP_CAPABILITIES,
   type ACPExtensionCommandsParser,
-  type SessionStateResponse,
 } from "./acp-agent.js";
 import {
   buildBinaryDiagnosticRows,
@@ -31,10 +30,6 @@ interface GenericACPAgentClientOptions {
   configFeatureOptions?: ACPConfigFeatureOption[];
   extensionCommandsParser?: ACPExtensionCommandsParser;
   catalogModelResolver?: ACPCatalogModelResolver;
-  sessionResponseTransformer?: (response: SessionStateResponse) => SessionStateResponse;
-  resumeAfterLoad?: boolean;
-  recreateOnSessionLost?: boolean;
-  supportsAutoAccept?: boolean;
   now?: () => number;
 }
 
@@ -53,12 +48,7 @@ export class GenericACPAgentClient extends ACPAgentClient {
         env: options.env,
       },
       defaultCommand: options.command,
-      capabilities: {
-        ...DEFAULT_ACP_CAPABILITIES,
-        ...(options.supportsAutoAccept === undefined
-          ? {}
-          : { supportsAutoAccept: options.supportsAutoAccept }),
-      },
+      capabilities: DEFAULT_ACP_CAPABILITIES,
       // ACP agents advertise slash commands with available_commands_update after
       // session/new, so the first listCommands() waits for that batch.
       waitForInitialCommands: options.waitForInitialCommands ?? true,
@@ -67,9 +57,6 @@ export class GenericACPAgentClient extends ACPAgentClient {
       configFeatureOptions: options.configFeatureOptions,
       extensionCommandsParser: options.extensionCommandsParser,
       catalogModelResolver: options.catalogModelResolver,
-      sessionResponseTransformer: options.sessionResponseTransformer,
-      resumeAfterLoad: options.resumeAfterLoad,
-      recreateOnSessionLost: options.recreateOnSessionLost,
       now: options.now,
     });
 

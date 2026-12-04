@@ -30,7 +30,6 @@ import {
   type SpawnedACPProcess,
   type SessionStateResponse,
   buildACPClientCapabilities,
-  buildResumeSessionEnv,
   createLoggedNdJsonStream,
   deriveModelDefinitionsFromACP,
   deriveModesFromACP,
@@ -71,16 +70,13 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import * as spawnUtils from "../../../utils/spawn.js";
 
 describe("buildACPClientCapabilities", () => {
-  test("enables terminal execution and form elicitation on the host while keeping filesystem operations with the agent by default", () => {
+  test("enables terminal execution on the host while keeping filesystem operations with the agent by default", () => {
     expect(buildACPClientCapabilities()).toEqual({
       fs: {
         readTextFile: false,
         writeTextFile: false,
       },
       terminal: true,
-      elicitation: {
-        form: {},
-      },
     });
   });
 
@@ -101,9 +97,6 @@ describe("buildACPClientCapabilities", () => {
         writeTextFile: false,
       },
       terminal: false,
-      elicitation: {
-        form: {},
-      },
       _meta: { source: "provider" },
     });
   });
@@ -114,11 +107,12 @@ interface ACPSessionInternals {
   connection: {
     prompt: (...args: unknown[]) => Promise<PromptResponse>;
     cancel?: (input: { sessionId: string }) => Promise<void>;
-    signal?: AbortSignal;
+    signal: AbortSignal;
   };
   activeForegroundTurnId: string | null;
   configOptions: SessionConfigOption[];
   pendingPermissions: Map<string, PendingPermissionInternals>;
+  pendingSteers: unknown[];
   translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[];
   acpMcpServers(): unknown[];
 }
@@ -4797,6 +4791,7 @@ describe("ACPAgentSession", () => {
     ]);
     expect(asInternals<ACPSessionInternals>(session).activeForegroundTurnId).toBeNull();
   });
+
   function fakeACPAgent(prompt: Agent["prompt"]): Agent {
     return {
       async initialize() {
@@ -5501,9 +5496,6 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
     handle: AgentPersistenceHandle;
     loadSession?: ReturnType<typeof vi.fn>;
     unstableResumeSession?: ReturnType<typeof vi.fn>;
-    newSession?: ReturnType<typeof vi.fn>;
-    resumeAfterLoad?: boolean;
-    recreateOnSessionLost?: boolean;
   }) {
     const loadSession =
       args.loadSession ??
@@ -5521,25 +5513,15 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
         models: null,
         configOptions: [],
       });
-    const newSession =
-      args.newSession ??
-      vi.fn().mockResolvedValue({
-        sessionId: "session-recreated",
-        modes: null,
-        models: null,
-        configOptions: [],
-      });
 
     class TestSession extends ACPAgentSession {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
         return {
           child: createProbeChildStub(),
           connection: {
-            prompt: vi.fn().mockResolvedValue({ stopReason: "end_turn" }),
-            newSession,
+            prompt: vi.fn(),
             loadSession,
             unstable_resumeSession: unstableResumeSession,
-            signal: new AbortController().signal,
           } as unknown as ClientSideConnection,
           initialize: { agentCapabilities: args.capabilities ?? {} },
         } as SpawnedACPProcess;
@@ -5564,12 +5546,10 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
           ...args.capabilities,
         },
         handle: args.handle,
-        resumeAfterLoad: args.resumeAfterLoad,
-        recreateOnSessionLost: args.recreateOnSessionLost,
       },
     );
 
-    return { session, loadSession, unstableResumeSession, newSession };
+    return { session, loadSession, unstableResumeSession };
   }
 
   test("loadSession is always called with sessionId, cwd, and mcpServers even when mcpServers is empty", async () => {
@@ -5775,126 +5755,6 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
       cwd: "/tmp/paseo-acp-test",
       mcpServers: [],
     });
-  });
-
-  test("resumeAfterLoad issues unstable_resumeSession after loadSession", async () => {
-    const { session, loadSession, unstableResumeSession } = makeTestSession({
-      capabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
-      handle: { sessionId: "session-1", provider: "claude-acp" },
-      resumeAfterLoad: true,
-    });
-
-    await session.initializeResumedSession();
-
-    expect(loadSession).toHaveBeenCalledTimes(1);
-    expect(unstableResumeSession).toHaveBeenCalledTimes(1);
-    expect(unstableResumeSession).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      cwd: "/tmp/paseo-acp-test",
-      mcpServers: [],
-    });
-  });
-
-  test("resumeAfterLoad without session resume capability only loads", async () => {
-    const { session, loadSession, unstableResumeSession } = makeTestSession({
-      capabilities: { loadSession: true },
-      handle: { sessionId: "session-1", provider: "claude-acp" },
-      resumeAfterLoad: true,
-    });
-
-    await session.initializeResumedSession();
-
-    expect(loadSession).toHaveBeenCalledTimes(1);
-    expect(unstableResumeSession).not.toHaveBeenCalled();
-  });
-
-  test("default behavior keeps loadSession only even with resume capability", async () => {
-    const { session, loadSession, unstableResumeSession } = makeTestSession({
-      capabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
-      handle: { sessionId: "session-1", provider: "claude-acp" },
-    });
-
-    await session.initializeResumedSession();
-
-    expect(loadSession).toHaveBeenCalledTimes(1);
-    expect(unstableResumeSession).not.toHaveBeenCalled();
-  });
-
-  test("recreateOnSessionLost rebuilds a fresh session when loadSession reports session not found", async () => {
-    const { session, loadSession, newSession } = makeTestSession({
-      capabilities: { loadSession: true },
-      handle: { sessionId: "session-lost", provider: "claude-acp" },
-      recreateOnSessionLost: true,
-      loadSession: vi.fn().mockRejectedValue(new Error("session not found: acp-sess-gone")),
-    });
-
-    await session.initializeResumedSession();
-
-    expect(loadSession).toHaveBeenCalledTimes(1);
-    expect(newSession).toHaveBeenCalledTimes(1);
-    expect(newSession).toHaveBeenCalledWith({
-      cwd: "/tmp/paseo-acp-test",
-      mcpServers: [],
-    });
-    expect(session.id).toBe("session-recreated");
-    expect(session.describePersistence()?.nativeHandle).toBe("session-recreated");
-  });
-
-  test("recreated session stays usable: turns start and pre-existing subscribers keep receiving events", async () => {
-    const { session } = makeTestSession({
-      capabilities: { loadSession: true },
-      handle: { sessionId: "session-lost", provider: "claude-acp" },
-      recreateOnSessionLost: true,
-      loadSession: vi.fn().mockRejectedValue(new Error("session not found: acp-sess-gone")),
-    });
-
-    // Regression: tearing the failed process down with close() flipped the
-    // session to closed and dropped every subscriber, so the fresh session
-    // could neither start turns nor emit events.
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-
-    await session.initializeResumedSession();
-
-    await expect(session.startTurn("hello")).resolves.toEqual({ turnId: expect.any(String) });
-    expect(events.some((event) => event.type === "turn_started")).toBe(true);
-  });
-
-  test("session not found without the opt-in still fails the resume", async () => {
-    const { session, newSession } = makeTestSession({
-      capabilities: { loadSession: true },
-      handle: { sessionId: "session-lost", provider: "claude-acp" },
-      loadSession: vi.fn().mockRejectedValue(new Error("session not found: acp-sess-gone")),
-    });
-
-    await expect(session.initializeResumedSession()).rejects.toThrow("session not found");
-    expect(newSession).not.toHaveBeenCalled();
-  });
-
-  test("recreateOnSessionLost does not mask other load failures", async () => {
-    const { session, newSession } = makeTestSession({
-      capabilities: { loadSession: true },
-      handle: { sessionId: "session-1", provider: "claude-acp" },
-      recreateOnSessionLost: true,
-      loadSession: vi.fn().mockRejectedValue(new Error("session/load failed")),
-    });
-
-    await expect(session.initializeResumedSession()).rejects.toThrow("session/load failed");
-    expect(newSession).not.toHaveBeenCalled();
-  });
-});
-
-describe("buildResumeSessionEnv", () => {
-  test("marks resume sessions with the persisted session id", () => {
-    expect(buildResumeSessionEnv("acp-sess-1")).toEqual({
-      PASEO_RESUME_SESSION_ID: "acp-sess-1",
-    });
-  });
-
-  test("returns an empty env for new sessions and catalog probes", () => {
-    expect(buildResumeSessionEnv(null)).toEqual({});
-    expect(buildResumeSessionEnv(undefined)).toEqual({});
-    expect(buildResumeSessionEnv("")).toEqual({});
   });
 });
 

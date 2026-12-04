@@ -9,12 +9,10 @@ export const BUILTIN_PROVIDER_ICON_NAMES = [
   "opencode",
   "pi",
   "tclaude",
-  "with",
 ];
 
 export const ACP_PROVIDER_ICON_NAMES = [
   "agoragentic-acp",
-  "agy-acp",
   "amp-acp",
   "auggie",
   "autohand",

@@ -68,7 +68,6 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import { encodeTerminalKeyInput } from "@getpaseo/protocol/terminal-key-input";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import type { CreatePaseoWorktreeWorkflowFn } from "../../worktree-session.js";
-import type { TaskService } from "../../tasks/service.js";
 import { computeNextRunAt, validateScheduleCadence } from "../../schedule/cron.js";
 import {
   ScheduleNotFoundError,
@@ -125,7 +124,6 @@ import {
   type CreatePaseoWorktreeCommandInput,
   createPaseoWorktreeCommand,
 } from "../../worktree/commands.js";
-import { registerTaskTools } from "../../tasks/task-tools.js";
 import { registerBrowserTools } from "../../browser-tools/tools.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import {
@@ -150,7 +148,6 @@ export interface PaseoToolHostDependencies {
   terminalManager?: TerminalManager | null;
   getDaemonTcpPort?: () => number | null;
   scheduleService?: ScheduleService | null;
-  taskService?: TaskService | null;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -698,7 +695,6 @@ function createToolCatalog(
     terminalManager,
     workspaceScripts,
     scheduleService,
-    taskService,
     providerSnapshotManager,
     daemonConfigStore,
     callerAgentId,
@@ -3106,14 +3102,6 @@ function createToolCatalog(
       };
     },
   );
-
-  registerTaskTools({
-    registerTool,
-    taskService,
-    callerAgentId,
-    resolveCallerAgent,
-    ensureValidJson,
-  });
 
   registerTool(
     "list_schedules",

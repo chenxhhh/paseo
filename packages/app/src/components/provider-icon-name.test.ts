@@ -13,7 +13,6 @@ describe("resolveProviderIconName", () => {
     expect(resolveProviderIconName("claude")).toEqual({ kind: "builtin", id: "claude" });
     expect(resolveProviderIconName("omp")).toEqual({ kind: "builtin", id: "omp" });
     expect(resolveProviderIconName("minimax")).toEqual({ kind: "builtin", id: "minimax" });
-    expect(resolveProviderIconName("with")).toEqual({ kind: "builtin", id: "with" });
     expect(resolveProviderIconName("tclaude")).toEqual({ kind: "builtin", id: "tclaude" });
   });
 

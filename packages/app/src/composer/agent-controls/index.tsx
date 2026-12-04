@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
   View,
-  Text,
   Pressable,
   Keyboard,
   useWindowDimensions,
@@ -93,7 +92,6 @@ import {
   useModelPickerShortcut,
 } from "@/composer/agent-controls/control-items";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
-import { knotCliPermissionNotice, resolveEffectiveOptionControls } from "./with-permissions";
 import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
 import { useComposerSheetBridge } from "@/composer/agent-controls/sheet-bridge";
 import { draftComposerAgent } from "@/composer/draft/composer-agent";
@@ -440,42 +438,6 @@ function densityFolds(density: ComposerControlDensity): boolean {
   return resolveComposerControlPresentation(density).foldControls;
 }
 
-function buildFeatureControls(optionControls: ComposerOptionControls | undefined) {
-  return (optionControls?.controls ?? []).map((control) => {
-    if (control.type === "toggle") return { type: "toggle" as const };
-    if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
-    const selected = readSelectOption(control, optionControls?.options ?? {});
-    const choice = control.choices.find((candidate) => candidate.value === selected);
-    return {
-      type: "select" as const,
-      label: choice?.label ?? control.label,
-    };
-  });
-}
-
-function resolveThinkingControl(
-  thinkingOptions: ControlledAgentControlsProps["thinkingOptions"],
-  selectedThinkingOptionId: string | undefined,
-  onSelectThinkingOption: ControlledAgentControlsProps["onSelectThinkingOption"],
-  fallbackLabel: string,
-) {
-  if (!onSelectThinkingOption || !thinkingOptions || thinkingOptions.length === 0) {
-    return null;
-  }
-  const options = toThinkingControlOptions(thinkingOptions);
-  const displayLabel = findOptionLabel(
-    options,
-    selectedThinkingOptionId,
-    options[0]?.label ?? fallbackLabel,
-  );
-  return {
-    options,
-    selectedId: selectedThinkingOptionId,
-    onSelect: onSelectThinkingOption,
-    displayLabel,
-  };
-}
-
 function ControlledAgentControls({
   provider,
   modelOptions,
@@ -502,12 +464,7 @@ function ControlledAgentControls({
   modelSelectorServerId = null,
   isCompactLayout,
 }: ControlledAgentControlsProps) {
-  const { t, i18n } = useTranslation();
-  const effectiveOptionControls = useMemo(
-    () => resolveEffectiveOptionControls(optionControls, provider),
-    [optionControls, provider],
-  );
-  const permissionNotice = knotCliPermissionNotice(provider, i18n.language);
+  const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
   const isCompact = isCompactLayout ?? isCompactFormFactor;
   // Control sizes follow the window layout, as the toolbar's stylesheet does. A narrow pane in a
@@ -527,44 +484,53 @@ function ControlledAgentControls({
   const availableWidthRef = useRef(0);
 
   const canSelectModel = Boolean(onSelectModel);
-  const hasMode = modeControl !== null && modeControl !== undefined;
+  const canSelectThinking = Boolean(
+    onSelectThinkingOption && thinkingOptions && thinkingOptions.length > 0,
+  );
   const pluginItemCount = usePluginComposerItemCount(modelSelectorServerId);
   const { width: pluginItemsWidth, onLayout: handlePluginItemsLayout } = usePluginToolbarWidth();
 
-  const thinking = useMemo(
-    () =>
-      resolveThinkingControl(
-        thinkingOptions,
-        selectedThinkingOptionId,
-        onSelectThinkingOption,
-        t("agentControls.thinking.unknown"),
-      ),
-    [onSelectThinkingOption, selectedThinkingOptionId, t, thinkingOptions],
+  const formattedThinkingOptions = useMemo(
+    () => toThinkingControlOptions(thinkingOptions),
+    [thinkingOptions],
   );
-  const canSelectThinking = thinking !== null;
-  const displayThinking = thinking?.displayLabel ?? "";
+  const displayThinking = findOptionLabel(
+    formattedThinkingOptions,
+    selectedThinkingOptionId,
+    formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
+  );
 
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
     thinkingOptions,
-    controls: effectiveOptionControls?.controls,
-    hasMode,
+    controls: optionControls?.controls,
+    hasMode: modeControl !== null && modeControl !== undefined,
     pluginItemCount,
   });
   const featureControls = useMemo(
-    () => buildFeatureControls(effectiveOptionControls),
-    [effectiveOptionControls],
+    () =>
+      (optionControls?.controls ?? []).map((control) => {
+        if (control.type === "toggle") return { type: "toggle" as const };
+        if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
+        const selected = readSelectOption(control, optionControls?.options ?? {});
+        const choice = control.choices.find((candidate) => candidate.value === selected);
+        return {
+          type: "select" as const,
+          label: choice?.label ?? control.label,
+        };
+      }),
+    [optionControls],
   );
   const controlPresence = useMemo(
     () => ({
       hasModel: canSelectModel,
       hasThinking: canSelectThinking,
-      hasMode,
+      hasMode: modeControl !== null && modeControl !== undefined,
       features: featureControls,
       pluginItemsWidth,
       fontScale,
     }),
-    [canSelectModel, canSelectThinking, featureControls, fontScale, hasMode, pluginItemsWidth],
+    [canSelectModel, canSelectThinking, featureControls, fontScale, modeControl, pluginItemsWidth],
   );
   const presentation = useMemo(() => resolveComposerControlPresentation(density), [density]);
   const layoutContextValue = useMemo(
@@ -619,12 +585,30 @@ function ControlledAgentControls({
   );
   const effectiveModelSelectorProviders = modelSelectorProviders ?? fallbackModelSelectorProviders;
 
+  const thinking = useMemo(
+    () =>
+      canSelectThinking && onSelectThinkingOption
+        ? {
+            options: formattedThinkingOptions,
+            selectedId: selectedThinkingOptionId,
+            onSelect: onSelectThinkingOption,
+            displayLabel: displayThinking,
+          }
+        : null,
+    [
+      canSelectThinking,
+      displayThinking,
+      formattedThinkingOptions,
+      onSelectThinkingOption,
+      selectedThinkingOptionId,
+    ],
+  );
   const effortKeys = useEffortCycleShortcut(thinking, disabled);
   const items = useAgentControlItems({
     surface: presentation.foldControls ? "sheet" : "toolbar",
     presentation,
     thinking,
-    optionControls: effectiveOptionControls,
+    optionControls,
   });
 
   const handleToolbarOpenChange = useCallback(
@@ -670,92 +654,85 @@ function ControlledAgentControls({
     [onSelectModel, onSelectProviderAndModel],
   );
 
-  if (!hasAnyControl && !permissionNotice) {
+  if (!hasAnyControl) {
     return null;
   }
 
   return (
     <ComposerControlLayoutProvider value={layoutContextValue}>
-      <View style={styles.controlsWithNotice}>
-        {permissionNotice ? (
-          <Text style={styles.permissionNotice} testID="agent-permission-notice">
-            {permissionNotice}
-          </Text>
+      <View style={styles.container} onLayout={handleLayout} testID="agent-controls-toolbar">
+        {!presentation.foldControls ? (
+          <DesktopAgentControlsContent
+            provider={provider}
+            selectedModelId={selectedModelId}
+            thinkingItems={items.thinking}
+            effortKeys={effortKeys}
+            featureItems={items.features}
+            onApplyAgentProfile={onApplyAgentProfile}
+            onEditAgentProfiles={onEditAgentProfiles}
+            onCreateAgentProfile={onCreateAgentProfile}
+            onEditAgentProfile={onEditAgentProfile}
+            onDropdownClose={onDropdownClose}
+            onModelSelectorOpen={onModelSelectorOpen}
+            onRetryModelProvider={onRetryModelProvider}
+            isRetryingModelProvider={isRetryingModelProvider}
+            agentProfiles={agentProfiles}
+            disabled={disabled}
+            isModelLoading={isModelLoading}
+            canSelectModel={canSelectModel}
+            modelSelectorProviders={effectiveModelSelectorProviders}
+            openSelector={openSelector}
+            handleDesktopModelSelect={handleDesktopModelSelect}
+            handleToolbarOpenChange={handleToolbarOpenChange}
+            handleSheetOpenChange={setOpenSelector}
+            modeControl={modeControl}
+            presentation={presentation}
+            hasPluginItems={pluginItemsWidth > 0}
+            glyphs={layoutContextValue.glyphs}
+            activeSheet={activeSheet}
+            handleOpenSheet={handleOpenSheet}
+            handleCloseSheet={handleCloseSheet}
+            modelSelectorServerId={modelSelectorServerId}
+          />
+        ) : (
+          <SheetAgentControlsContent
+            provider={provider}
+            selectedModelId={selectedModelId}
+            thinkingItems={items.thinking}
+            effortKeys={effortKeys}
+            featureItems={items.features}
+            onApplyAgentProfile={onApplyAgentProfile}
+            onEditAgentProfiles={onEditAgentProfiles}
+            onCreateAgentProfile={onCreateAgentProfile}
+            onEditAgentProfile={onEditAgentProfile}
+            onDropdownClose={onDropdownClose}
+            onModelSelectorOpen={onModelSelectorOpen}
+            onRetryModelProvider={onRetryModelProvider}
+            isRetryingModelProvider={isRetryingModelProvider}
+            agentProfiles={agentProfiles}
+            disabled={disabled}
+            isModelLoading={isModelLoading}
+            canSelectModel={canSelectModel}
+            modelSelectorProviders={effectiveModelSelectorProviders}
+            openSelector={openSelector}
+            displayThinking={thinking ? displayThinking : null}
+            handleSheetModelSelect={handleSheetModelSelect}
+            handleSheetOpenChange={setOpenSelector}
+            modeControl={modeControl}
+            glyphs={layoutContextValue.glyphs}
+            showLabels={presentation.showModelLabel}
+            modelSelectorServerId={modelSelectorServerId}
+            canSwitchProvider={Boolean(onSelectProviderAndModel)}
+          />
+        )}
+        {!isCompact ? (
+          <PluginToolbarSlot
+            serverId={modelSelectorServerId}
+            width={pluginItemsWidth}
+            fits={!presentation.aggregateFeatures}
+            onLayout={handlePluginItemsLayout}
+          />
         ) : null}
-        <View style={styles.container} onLayout={handleLayout} testID="agent-controls-toolbar">
-          {!presentation.foldControls ? (
-            <DesktopAgentControlsContent
-              provider={provider}
-              selectedModelId={selectedModelId}
-              thinkingItems={items.thinking}
-              effortKeys={effortKeys}
-              featureItems={items.features}
-              onApplyAgentProfile={onApplyAgentProfile}
-              onEditAgentProfiles={onEditAgentProfiles}
-              onCreateAgentProfile={onCreateAgentProfile}
-              onEditAgentProfile={onEditAgentProfile}
-              onDropdownClose={onDropdownClose}
-              onModelSelectorOpen={onModelSelectorOpen}
-              onRetryModelProvider={onRetryModelProvider}
-              isRetryingModelProvider={isRetryingModelProvider}
-              agentProfiles={agentProfiles}
-              disabled={disabled}
-              isModelLoading={isModelLoading}
-              canSelectModel={canSelectModel}
-              modelSelectorProviders={effectiveModelSelectorProviders}
-              openSelector={openSelector}
-              handleDesktopModelSelect={handleDesktopModelSelect}
-              handleToolbarOpenChange={handleToolbarOpenChange}
-              handleSheetOpenChange={setOpenSelector}
-              modeControl={modeControl}
-              presentation={presentation}
-              hasPluginItems={pluginItemsWidth > 0}
-              glyphs={layoutContextValue.glyphs}
-              activeSheet={activeSheet}
-              handleOpenSheet={handleOpenSheet}
-              handleCloseSheet={handleCloseSheet}
-              modelSelectorServerId={modelSelectorServerId}
-            />
-          ) : (
-            <SheetAgentControlsContent
-              provider={provider}
-              selectedModelId={selectedModelId}
-              thinkingItems={items.thinking}
-              effortKeys={effortKeys}
-              featureItems={items.features}
-              onApplyAgentProfile={onApplyAgentProfile}
-              onEditAgentProfiles={onEditAgentProfiles}
-              onCreateAgentProfile={onCreateAgentProfile}
-              onEditAgentProfile={onEditAgentProfile}
-              onDropdownClose={onDropdownClose}
-              onModelSelectorOpen={onModelSelectorOpen}
-              onRetryModelProvider={onRetryModelProvider}
-              isRetryingModelProvider={isRetryingModelProvider}
-              agentProfiles={agentProfiles}
-              disabled={disabled}
-              isModelLoading={isModelLoading}
-              canSelectModel={canSelectModel}
-              modelSelectorProviders={effectiveModelSelectorProviders}
-              openSelector={openSelector}
-              displayThinking={thinking ? displayThinking : null}
-              handleSheetModelSelect={handleSheetModelSelect}
-              handleSheetOpenChange={setOpenSelector}
-              modeControl={modeControl}
-              glyphs={layoutContextValue.glyphs}
-              showLabels={presentation.showModelLabel}
-              modelSelectorServerId={modelSelectorServerId}
-              canSwitchProvider={Boolean(onSelectProviderAndModel)}
-            />
-          )}
-          {!isCompact ? (
-            <PluginToolbarSlot
-              serverId={modelSelectorServerId}
-              width={pluginItemsWidth}
-              fits={!presentation.aggregateFeatures}
-              onLayout={handlePluginItemsLayout}
-            />
-          ) : null}
-        </View>
       </View>
     </ComposerControlLayoutProvider>
   );
@@ -1955,16 +1932,6 @@ export function DraftAgentControls({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  controlsWithNotice: {
-    minWidth: 0,
-    flexGrow: 1,
-    flexShrink: 1,
-    gap: theme.spacing[1],
-  },
-  permissionNotice: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
   container: {
     minWidth: 0,
     flexGrow: 1,

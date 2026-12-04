@@ -85,18 +85,6 @@ export const BUILTIN_TOOL_METADATA = {
   capture_terminal: { group: "orchestration", scope: "both", permission: "workspace.read" },
   send_terminal_keys: { group: "orchestration", scope: "both", permission: "workspace.write" },
 
-  // Coordination tasks & parent/child questions (agent-scoped)
-  create_task: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  list_tasks: { group: "orchestration", scope: "agent", permission: "workspace.read" },
-  inspect_task: { group: "orchestration", scope: "agent", permission: "workspace.read" },
-  start_task: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  complete_task: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  fail_task: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  resolve_task_gate: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  ask_parent: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  answer_question: { group: "orchestration", scope: "agent", permission: "workspace.write" },
-  list_questions: { group: "orchestration", scope: "agent", permission: "workspace.read" },
-
   // Schedules & agent-scoped heartbeats
   create_schedule: { group: "schedules", scope: "both", permission: "automation.manage" },
   create_heartbeat: { group: "schedules", scope: "agent", permission: "automation.manage" },

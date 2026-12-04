@@ -608,57 +608,19 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     </>
   );
 
-  return buildFormLayout({
-    isCompact,
-    pluginItems,
-    projectField,
-    hostField,
-    isolationField,
-    worktreeField,
-    baseField,
-    launchField,
-    pickers,
-  });
-}
-
-function buildFormLayout(input: {
-  isCompact: boolean;
-  pluginItems: ReactNode;
-  projectField: ReactElement;
-  hostField: ReactNode;
-  isolationField: ReactNode;
-  worktreeField: ReactNode;
-  baseField: ReactNode;
-  launchField: ReactElement;
-  pickers: ReactElement;
-}): ReactElement {
-  const {
-    isCompact,
-    pluginItems,
-    projectField,
-    hostField,
-    isolationField,
-    worktreeField,
-    baseField,
-    launchField,
-    pickers,
-  } = input;
   if (isCompact) {
     return (
       <View testID="new-workspace-ref-picker-row" style={styles.compactStack}>
         {projectField}
         {hostField}
         {isolationField}
-        {worktreeField}
         {baseField}
         {pluginItems}
         {launchField}
         {/* Isolation and Base come and go with the project; their rows stay reserved so the
             stack keeps one height and nothing above the composer jumps. */}
         {isolationField ? null : <View style={styles.reservedField} pointerEvents="none" />}
-        {baseField || worktreeField ? null : (
-          <View style={styles.reservedField} pointerEvents="none" />
-        )}
+        {baseField ? null : <View style={styles.reservedField} pointerEvents="none" />}
         {pickers}
       </View>
     );
@@ -669,7 +631,6 @@ function buildFormLayout(input: {
       <View style={styles.desktopControl}>{projectField}</View>
       <View style={styles.desktopControl}>{hostField}</View>
       {isolationField ? <View style={styles.desktopControl}>{isolationField}</View> : null}
-      {worktreeField ? <View style={styles.desktopControl}>{worktreeField}</View> : null}
       {baseField ? <View style={styles.desktopControl}>{baseField}</View> : null}
       {pluginItems}
       <View style={styles.launchSpacer} pointerEvents="none" />

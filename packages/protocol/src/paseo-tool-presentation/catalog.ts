@@ -397,66 +397,6 @@ export const PASEO_TOOL_CATALOG = {
     detail: { inputOrder: ["provider", "cwd", "settings"] },
   },
 
-  // Coordination tasks and agent questions
-  create_task: {
-    label: "Create task",
-    completedLabel: "Created task",
-    context: field("title"),
-    detail: { inputOrder: ["title", "spec", "deps", "assignee_agent_id", "gate"] },
-  },
-  list_tasks: {
-    label: "List tasks",
-    completedLabel: "Listed tasks",
-    detail: { inputOrder: ["status"] },
-  },
-  inspect_task: {
-    label: "Inspect task",
-    completedLabel: "Inspected task",
-    context: field("task_id"),
-    detail: { inputOrder: ["task_id"] },
-  },
-  start_task: {
-    label: "Start task",
-    completedLabel: "Started task",
-    context: field("task_id"),
-    detail: { inputOrder: ["task_id"] },
-  },
-  complete_task: {
-    label: "Complete task",
-    completedLabel: "Completed task",
-    context: field("task_id"),
-    detail: { inputOrder: ["task_id", "result"] },
-  },
-  fail_task: {
-    label: "Fail task",
-    completedLabel: "Failed task",
-    context: field("task_id"),
-    detail: { inputOrder: ["task_id", "reason"] },
-  },
-  resolve_task_gate: {
-    label: "Resolve task gate",
-    completedLabel: "Resolved task gate",
-    context: field("task_id"),
-    detail: { inputOrder: ["task_id", "resolution"] },
-  },
-  ask_parent: {
-    label: "Ask parent",
-    completedLabel: "Asked parent",
-    context: field("question"),
-    detail: { inputOrder: ["question", "task_id"] },
-  },
-  answer_question: {
-    label: "Answer question",
-    completedLabel: "Answered question",
-    context: field("question_id"),
-    detail: { inputOrder: ["question_id", "answer"] },
-  },
-  list_questions: {
-    label: "List questions",
-    completedLabel: "Listed questions",
-    detail: { inputOrder: ["status"] },
-  },
-
   // Browser
   browser_list_hosts: browser("List browser hosts", "Listed browser hosts"),
   browser_list_tabs: browser("List browser tabs", "Listed browser tabs"),

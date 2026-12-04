@@ -7,16 +7,8 @@ import {
 import { randomUUID } from "node:crypto";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
-import {
-  envelopeMessage,
-  formatSystemNotificationPrompt,
-  prepareAgentMessage,
-  type AgentPromptSource,
-} from "./envelope.js";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
-
-export type AgentDeliverySource = AgentPromptSource | { kind: "system-notification" };
 
 /** A message's quiet window closes this long after the latest arrival. */
 const QUIET_MS = 2000;
@@ -26,7 +18,7 @@ const MAX_COLLECTING_MS = 10_000;
 interface Message {
   recipientId: string;
   messageId?: string;
-  source?: AgentDeliverySource;
+  source?: AgentPromptSource;
   prompt: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
   sessionMode?: string;
@@ -182,38 +174,14 @@ function combine(prompts: AgentPromptInput[]): AgentPromptInput {
       );
 }
 
-function systemNotificationText(prompt: AgentPromptInput): string {
-  if (typeof prompt === "string") return prompt;
-  return prompt
-    .flatMap((block) => {
-      if (block.type === "image") return [];
-      if (block.type === "text") return [block.text];
-      return [renderPromptAttachmentAsText(block)];
-    })
-    .join("\n\n");
-}
-
 function envelopeEntry(message: Admitted): AgentPromptInput {
-  const source = message.source?.kind === "system-notification" ? null : (message.source ?? null);
-  return envelopeMessage(message.prompt, source, message.receipt.messageId).prompt;
+  return envelopeMessage(message.prompt, message.source ?? null, message.receipt.messageId).prompt;
 }
 
 function formatBatch(messages: Admitted[]): AgentPromptInput {
-  if (messages[0]?.source?.kind === "system-notification") {
-    const wrapped = formatSystemNotificationPrompt(
-      messages.map((message) => systemNotificationText(message.prompt)).join("\n\n"),
-    );
-    const images = messages.flatMap((message) =>
-      typeof message.prompt === "string"
-        ? []
-        : message.prompt.filter((block) => block.type === "image"),
-    );
-    return images.length ? [{ type: "text", text: wrapped }, ...images] : wrapped;
-  }
   if (messages.length === 1) {
     const [message] = messages;
-    const source = message!.source?.kind === "system-notification" ? undefined : message!.source;
-    return prepareAgentMessage(message!.prompt, source, message!.receipt.messageId).prompt;
+    return prepareAgentMessage(message!.prompt, message!.source, message!.receipt.messageId).prompt;
   }
   return combine(messages.map(envelopeEntry));
 }
@@ -233,12 +201,7 @@ function modeGroups(messages: Admitted[]): Admitted[][] {
       groups.push([message]);
       continue;
     }
-    if (
-      group.length &&
-      ((message.source?.kind === "system-notification") !==
-        (group[0]!.source?.kind === "system-notification") ||
-        (mode && message.sessionMode && mode !== message.sessionMode))
-    ) {
+    if (mode && message.sessionMode && mode !== message.sessionMode) {
       groups.push(group);
       group = [];
       mode = undefined;
@@ -627,11 +590,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   return {
     withdrawPending(recipientId, matches) {
       const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
-        (message) =>
-          isQueued(message) &&
-          message.source !== undefined &&
-          message.source.kind !== "system-notification" &&
-          matches(message.source),
+        (message) => isQueued(message) && message.source !== undefined && matches(message.source),
       );
       for (const message of withdrawn) {
         settle(message, "withdrawn");

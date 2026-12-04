@@ -14,13 +14,6 @@ export const ACPProviderOptionsSchema = z
           })
           .optional(),
         terminal: z.boolean().optional(),
-        elicitation: z
-          .object({
-            form: z.record(z.string(), z.unknown()).nullable().optional(),
-            url: z.record(z.string(), z.unknown()).nullable().optional(),
-          })
-          .nullable()
-          .optional(),
       })
       .optional(),
   })

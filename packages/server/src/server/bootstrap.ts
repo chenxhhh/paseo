@@ -135,7 +135,6 @@ import {
 } from "./workspace-registry.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { ScheduleService } from "./schedule/service.js";
-import { TaskService } from "./tasks/service.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
 import {
   resolveDaemonToolsFromConfigOptions,
@@ -1571,17 +1570,6 @@ async function assemblePaseoDaemon({
     }
   });
   logger.info({ elapsed: elapsed() }, "Schedule service initialized");
-  const taskService = new TaskService({
-    paseoHome: config.paseoHome,
-    logger,
-    agentManager,
-    agentStorage,
-    agentMessages: () => {
-      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
-      return wsServer.agentMessages;
-    },
-  });
-  logger.info({ elapsed: elapsed() }, "Task service initialized");
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   // Startup loads persisted agent history once before restoring the registry.
   const persistedRecords = await agentStorage.listAll();
@@ -1656,7 +1644,6 @@ async function assemblePaseoDaemon({
     terminalManager,
     getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
     scheduleService,
-    taskService,
     providerSnapshotManager,
     daemonConfigStore,
     github,
@@ -2065,7 +2052,6 @@ async function assemblePaseoDaemon({
               pluginRuntime,
               orchestrationSkills,
               workspaceLabelService,
-              taskService,
               workspaceArchiveOperations,
               config.pushNotifications,
               tunnelManager,

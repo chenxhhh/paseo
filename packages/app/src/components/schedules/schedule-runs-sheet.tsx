@@ -281,30 +281,15 @@ function OpenScheduleRunsSheet({
       });
   }, [mutations, schedule.id]);
 
-  // Tapping outside the sheet (or Escape) steps back one drill-down level
-  // instead of always closing the whole sheet: from a run's output it returns
-  // to the run list, from the list it closes. The X button and swipe-down still
-  // close from anywhere.
-  const handleBackdropPress = useCallback(() => {
-    if (view.kind === "detail") {
-      setView({ kind: "list" });
-      return;
-    }
-    onClose();
-  }, [onClose, view.kind]);
-
   return (
     <AdaptiveModalSheet
       header={header}
       visible={visible}
       onClose={onClose}
-      onBackdropPress={handleBackdropPress}
       // Runs carry long output and a multi-row list, so the sheet is larger
-      // than the default modal and supports drag-resizing on desktop.
+      // than the default modal.
       desktopMaxWidth={820}
       desktopHeight={620}
-      resizable
-      resizeStorageKey="paseo:schedule-runs-sheet-size"
       snapPoints={["70%", "94%"]}
       testID="schedule-runs-sheet"
     >

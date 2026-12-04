@@ -876,49 +876,6 @@ test("a command with an explicit mode waits for turn end without an out-of-band 
   await delivery.close();
 });
 
-test("system-notification messages queue behind a running turn and wrap in paseo-system", async () => {
-  const clock = createClock();
-  let running = true;
-  let wake!: (recipientId: string) => void;
-  const dispatched: Array<{ prompt: AgentPromptInput; idleOnly: boolean }> = [];
-  const delivery = createAgentMessageDelivery({
-    schedule: clock.schedule,
-    isRunning: () => running,
-    subscribe: (listener) => {
-      wake = listener;
-      return () => {};
-    },
-    dispatch: async (request) => {
-      dispatched.push({ prompt: request.prompt, idleOnly: request.idleOnly });
-      return "turn_started";
-    },
-    onError: (error) => {
-      throw error;
-    },
-  });
-  const receipt = delivery.enqueue({
-    recipientId: "parent",
-    prompt: "Child question body",
-    source: { kind: "system-notification" },
-    activeTurnBehavior: "queue",
-    unarchive: false,
-  });
-  clock.advance(2000);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  expect(dispatched).toEqual([]);
-  expect(delivery.hasPending("parent")).toBe(true);
-
-  running = false;
-  wake("parent");
-  await receipt.dispatched;
-  expect(dispatched).toHaveLength(1);
-  expect(dispatched[0]!.idleOnly).toBe(true);
-  expect(parseAgentMessages(String(dispatched[0]!.prompt))).toEqual([
-    { id: expect.any(String), source: { kind: "schedule" }, text: "Child question body" },
-  ]);
-  await delivery.close();
-});
-
 test.each([false, true])(
   "withdraws during dispatch preparation and retries the peer when busy is %s",
   async (rejectBusy) => {

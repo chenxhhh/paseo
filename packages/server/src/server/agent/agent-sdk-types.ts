@@ -1016,14 +1016,6 @@ export interface AgentClient {
   /** Throw unless the live provider runtime can apply a wrap. Plugin providers connect to learn it. */
   requireLaunchWrap?(): Promise<void>;
   /**
-   * Opt in for providers that cannot replay their own history on resume
-   * (conversation state lives outside their local session records, e.g. the
-   * Knot CLI). The manager persists committed timeline rows durably and
-   * replants them after daemon restarts; providers that hydrate from their
-   * own history stay on provider-history replay.
-   */
-  readonly durableTimeline?: boolean;
-  /**
    * Create the agent with `config.providerOptions` (defaults already merged in). Emit nothing
    * about options while creating. If the agent ended up different from the options, say so in the
    * session's `openOptionsPatch`.

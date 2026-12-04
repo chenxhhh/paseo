@@ -1,9 +1,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
-import type { MarkdownStyleInternal } from "react-native-enriched-markdown/src/types/MarkdownStyleInternal";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
 import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
-import { buildStyles } from "react-native-enriched-markdown/src/web/styles";
 import { matchCommandLink } from "@/agent-commands";
 import { createForgeShorthand } from "@/git/forge-shorthand";
 
@@ -1341,133 +1339,6 @@ it.each([false, true])(
     expect(markdownStyle.codeBlock?.fontSize).toBe(theme.fontSize.code);
   },
 );
-
-describe("GFM table cell HTML and header layout", () => {
-  function collectLinkUrls(node: ASTNode): string[] {
-    const urls: string[] = [];
-    const visit = (current: ASTNode) => {
-      if (current.type === "Link") urls.push(String(current.attributes?.url));
-      current.children?.forEach(visit);
-    };
-    visit(node);
-    return urls;
-  }
-
-  function tableBodyRows(tree: ASTNode): ASTNode[] {
-    const table = tree.children?.find((node) => node.type === "Table");
-    const body = table?.children?.find((node) => node.type === "TableBody");
-    return body?.children ?? [];
-  }
-
-  it("renders <br> inside GFM table cells as in-cell LineBreak nodes without splitting rows", async () => {
-    const source = [
-      "| 类型 | 存放位置 | 受众 / 消费者 | 具体文件清单 | 运行时是否读取 |",
-      "| --- | --- | --- | --- | --- |",
-      "| **1. 仓库入口与 Agent 开发规约** | 仓库根目录 + `.cursor/rules/` | 开发者 & 编码 Agent | • README.md (项目总览与 CLI 命令手册)<br>• AGENTS.md (Agent 快速上手与红线指引)<br/>• harness-vs-knowledge.mdc (R1–R5 机制与数据分离强约束) | ❌ 否 |",
-      "| **2. 核心架构设计与演进路线 (权威事实源)** | `docs/` 顶层 | 开发者 & 架构设计 | • playtest_architecture.md (195 KB) + playtest_architecture.html (由 render_html.py 渲染)<br />• architecture_overview.html (架构可视化概览页)<br>• roadmap.md (演进脉络)<br>• console_usage.md (观战台使用说明) | 仅 `console_usage.md` 被观战台 `/api/docs` 展示给人类 |",
-    ].join("\n");
-
-    const prepared = prepareMarkdownSource(source, "/repo");
-    const tree = recognizeTextLinks(
-      await parseMarkdown(prepared.render(), { hardSoftBreaks: true, latexMath: false }),
-      prepared.linkRecognition.text,
-      prepared.linkRecognition.inlineCode,
-    );
-
-    const table = tree.children?.[0];
-    expect(table?.attributes).toMatchObject({
-      colCount: "5",
-      headRowCount: "1",
-      bodyRowCount: "2",
-    });
-
-    const [row1, row2] = tableBodyRows(tree);
-    expect(row1.children).toHaveLength(5);
-    expect(row2.children).toHaveLength(5);
-
-    const [, , , row1Col4, row1Col5] = row1.children!;
-    expect(row1Col4.children?.filter((node) => node.type === "LineBreak")).toHaveLength(2);
-    expect(row1Col5.children).toEqual([{ type: "Text", content: "❌ 否" }]);
-
-    const [, , , row2Col4, row2Col5] = row2.children!;
-    expect(row2Col4.children?.filter((node) => node.type === "LineBreak")).toHaveLength(3);
-    expect(collectLinkUrls(row2Col4)).toEqual([
-      "playtest_architecture.md",
-      "playtest_architecture.html",
-      "render_html.py",
-      "architecture_overview.html",
-      "roadmap.md",
-      "console_usage.md",
-    ]);
-    expect(collectLinkUrls(row2Col5)).toEqual(["console_usage.md", "/api/docs"]);
-  });
-
-  it("normalizes block HTML tags and boundary <br> inside GFM table cells without extra breaks", async () => {
-    const source = [
-      "| Section | Details |",
-      "| --- | --- |",
-      "| <br>Leading and trailing<br/> | <br> |",
-      "| <ul><li>First item</li><li>Second item</li></ul> | <p>Para 1</p><p>Para 2</p> |",
-      "| <details><summary><h3>Summary</h3></summary><p>Body</p></details> | `code`<br>`more` |",
-    ].join("\n");
-
-    const rendered = prepareMarkdownSource(source).render();
-    const tree = await parseMarkdown(rendered, { hardSoftBreaks: true, latexMath: false });
-    const rows = tableBodyRows(tree);
-    expect(rows).toHaveLength(3);
-
-    const [row0, row1, row2] = rows.map((row) => row.children!);
-    expect(row0[0].children).toEqual([{ type: "Text", content: "Leading and trailing" }]);
-    expect(row0[1].children ?? []).toEqual([]);
-
-    expect(row1[0].children).toEqual([
-      { type: "Text", content: "First item" },
-      { type: "LineBreak" },
-      { type: "Text", content: "Second item" },
-    ]);
-    expect(row1[1].children).toEqual([
-      { type: "Text", content: "Para 1" },
-      { type: "LineBreak" },
-      { type: "Text", content: "Para 2" },
-    ]);
-
-    expect(row2[0].children).toEqual([
-      { type: "Strong", children: [{ type: "Text", content: "Summary" }] },
-      { type: "LineBreak" },
-      { type: "Text", content: "Body" },
-    ]);
-    expect(row2[1].children).toEqual([
-      { type: "Code", children: [{ type: "Text", content: "code" }] },
-      { type: "LineBreak" },
-      { type: "Code", children: [{ type: "Text", content: "more" }] },
-    ]);
-  });
-
-  it("keeps web table cells wide enough to read and wraps overlong words cleanly", () => {
-    const { markdownStyle } = createMarkdownStyles(darkTheme, { blockGap: 16 });
-    const styleInput = {
-      ...markdownStyle,
-      linkVariants: [],
-      superscript: { fontScale: 0.75, baselineOffsetScale: 0.35 },
-      subscript: { fontScale: 0.75, baselineOffsetScale: 0.2 },
-      strikethrough: { color: "#000" },
-      underline: { color: "#000" },
-      highlight: { color: "#000", backgroundColor: "#ff0" },
-      inlineMath: { color: "#000" },
-      math: { ...markdownStyle.paragraph, padding: 8, textAlign: "auto" },
-      video: { ...markdownStyle.image, backgroundColor: "#000", aspectRatio: 0 },
-      em: { fontFamily: "", fontStyle: "italic", color: "#000" },
-      strong: { fontFamily: "", fontWeight: "bold", color: "#000" },
-    } as unknown as MarkdownStyleInternal;
-    const webStyles = buildStyles(styleInput);
-    for (const align of ["left", "center", "right", "default"] as const) {
-      expect(webStyles.tableHeaderCell[align].minWidth).toBe(68);
-      expect(webStyles.tableHeaderCell[align].overflowWrap).toBe("break-word");
-      expect(webStyles.tableCell[align].minWidth).toBe(68);
-      expect(webStyles.tableCell[align].overflowWrap).toBe("break-word");
-    }
-  });
-});
 
 describe("external Markdown", () => {
   const external = (source: string) => prepareMarkdownSource(source, undefined, { external: true });
