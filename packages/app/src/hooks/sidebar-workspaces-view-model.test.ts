@@ -538,9 +538,12 @@ describe("shared sidebar workspace model", () => {
         [second.id, second],
       ]),
     );
+    const workspaceAgentRows = new Map();
     const previousEntries = buildSidebarWorkspaceEntries({
       placements: model.workspaces,
-      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: activity }],
+      sessions: [
+        { serverId: "srv", workspaces, workspaceAgentActivity: activity, workspaceAgentRows },
+      ],
     });
 
     // A usage update moves the first agent's updatedAt past the second's.
@@ -553,7 +556,9 @@ describe("shared sidebar workspace model", () => {
     );
     const nextEntries = buildSidebarWorkspaceEntries({
       placements: model.workspaces,
-      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: nextActivity }],
+      sessions: [
+        { serverId: "srv", workspaces, workspaceAgentActivity: nextActivity, workspaceAgentRows },
+      ],
       previousEntries,
     });
 

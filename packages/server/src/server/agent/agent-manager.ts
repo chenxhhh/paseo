@@ -6988,12 +6988,10 @@ export class AgentManager {
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
     this.traceHandleStreamEventStart(agent, event, eventTurnId, isForegroundEvent);
-    if (!options?.fromHistory) {
-      // A new turn or real user message supersedes any pending auto-continue.
-      // Our own continuation turn (and the echoed system-envelope message it
-      // produces) must NOT cancel the loop — see TurnRecoveryState.awaitingStart.
-      this.cancelRecoveryOnNewTurn(agent.id, event);
-    }
+    // A new turn or real user message supersedes any pending auto-continue.
+    // Our own continuation turn (and the echoed system-envelope message it
+    // produces) must NOT cancel the loop — see TurnRecoveryState.awaitingStart.
+    this.cancelRecoveryOnNewTurn(agent.id, event, options);
     if (
       eventTurnId &&
       isTurnTerminalEvent(event) &&
@@ -7850,7 +7848,14 @@ export class AgentManager {
     return parts.join("\n\n");
   }
 
-  private cancelRecoveryOnNewTurn(agentId: string, event: AgentStreamEvent): void {
+  private cancelRecoveryOnNewTurn(
+    agentId: string,
+    event: AgentStreamEvent,
+    options?: HandleStreamEventOptions,
+  ): void {
+    if (options?.fromHistory) {
+      return;
+    }
     if (event.type === "turn_started") {
       const state = this.turnRecovery.get(agentId);
       if (state?.awaitingStart) {
@@ -7974,7 +7979,7 @@ export class AgentManager {
       agent.pendingReplacement ||
       agent.activeForegroundTurnId ||
       agent.activeTurnId ||
-      this.runs.hasRun(agentId) ||
+      this.hasInFlightRun(agentId) ||
       !agent.persistence?.sessionId
     ) {
       // Someone took over (new user message / autonomous turn / close / another

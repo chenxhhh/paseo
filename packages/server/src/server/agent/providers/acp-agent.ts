@@ -4163,6 +4163,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           return;
         }
         this.handlePromptResponse(response, turnId);
+        return;
       })
       .catch((error) => {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {

@@ -223,9 +223,8 @@ async function setupManager(scripts: TurnScript[]) {
   return { manager, client, agent, workdir };
 }
 
-function recoveryNotices(manager: AgentManager, agentId: string): string[] {
-  return manager
-    .getTimeline(agentId)
+async function recoveryNotices(manager: AgentManager, agentId: string): Promise<string[]> {
+  return (await manager.getTimeline(agentId))
     .filter(
       (item): item is Extract<AgentTimelineItem, { type: "assistant_message" }> =>
         item.type === "assistant_message" && item.text.includes("[Auto-continue]"),
@@ -246,7 +245,7 @@ describe("turn auto-recovery", () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(recoveryNotices(manager, agent.id).length).toBeGreaterThan(0);
+      expect((await recoveryNotices(manager, agent.id)).length).toBeGreaterThan(0);
 
       const promptsBefore = client.session?.prompts.length ?? 0;
       // First backoff is now 5s; a 6s advance fires exactly one continuation.
@@ -269,7 +268,7 @@ describe("turn auto-recovery", () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(recoveryNotices(manager, agent.id)).toHaveLength(0);
+      expect(await recoveryNotices(manager, agent.id)).toHaveLength(0);
 
       await vi.advanceTimersByTimeAsync(3_600_000);
       expect(client.session?.prompts).toHaveLength(1);
@@ -305,7 +304,7 @@ describe("turn auto-recovery", () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(recoveryNotices(manager, agent.id).length).toBeGreaterThan(0);
+      expect((await recoveryNotices(manager, agent.id)).length).toBeGreaterThan(0);
       // First backoff is now 5s; a 6s advance fires exactly one continuation.
       await vi.advanceTimersByTimeAsync(6_000);
       expect(client.session?.prompts).toHaveLength(2);
@@ -343,7 +342,7 @@ describe("turn auto-recovery", () => {
       const run = manager.runAgent(agent.id, "hello");
       await vi.advanceTimersByTimeAsync(0);
       await run;
-      expect(recoveryNotices(manager, agent.id).length).toBeGreaterThan(0);
+      expect((await recoveryNotices(manager, agent.id)).length).toBeGreaterThan(0);
 
       client.session?.pushEvent({
         type: "turn_started",
@@ -372,7 +371,7 @@ describe("turn auto-recovery", () => {
       const first = manager.runAgent(agent.id, "hello");
       await vi.advanceTimersByTimeAsync(0);
       await first;
-      expect(recoveryNotices(manager, agent.id).length).toBeGreaterThan(0);
+      expect((await recoveryNotices(manager, agent.id)).length).toBeGreaterThan(0);
 
       // User takes over with a new message before the backoff timer fires.
       const second = manager.runAgent(agent.id, "never mind");
@@ -404,7 +403,9 @@ describe("turn auto-recovery", () => {
       expect(snapshot?.attention.requiresAttention).toBe(true);
       expect(snapshot?.attention.attentionReason).toBe("error");
       expect(
-        recoveryNotices(manager, agent.id).some((notice) => notice.includes("gave up after")),
+        (await recoveryNotices(manager, agent.id)).some((notice) =>
+          notice.includes("gave up after"),
+        ),
       ).toBe(true);
 
       // No further auto-continue after exhaustion.

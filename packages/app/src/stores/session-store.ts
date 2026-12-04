@@ -1914,7 +1914,7 @@ export const useSessionStore = create<SessionStore>()(
                   session.workspaceAgentActivity,
                 ),
                 workspaceAgentRows: buildWorkspaceAgentRowsIndex(
-                  nextAgents,
+                  projected.agents,
                   session.workspaceAgentRows,
                 ),
               },
@@ -2012,6 +2012,10 @@ export const useSessionStore = create<SessionStore>()(
                               nextMap,
                               session.workspaceAgentActivity,
                             ),
+                      workspaceAgentRows:
+                        nextMap === session.agents
+                          ? session.workspaceAgentRows
+                          : buildWorkspaceAgentRowsIndex(nextMap, session.workspaceAgentRows),
                     }
                   : { agentDetails: nextMap }),
               },
