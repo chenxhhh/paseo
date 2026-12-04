@@ -1168,6 +1168,42 @@ test("surfaces deferred missing-subproject error through waitForDeferredPaseoWor
   );
 });
 
+test("waits for deferred worktree preparation regardless of Windows drive-letter casing", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { checkout: "deferred" } }),
+  );
+  commitAll(repoDir, "enable deferred checkout");
+  execFileSync("git", ["branch", "without-subproject"], { cwd: repoDir, stdio: "pipe" });
+
+  const sourceDir = path.join(repoDir, "packages", "app");
+  mkdirSync(sourceDir, { recursive: true });
+  writeFileSync(path.join(sourceDir, "package.json"), "{}\n");
+  commitAll(repoDir, "add subproject");
+
+  const result = await createPaseoWorktree(
+    {
+      cwd: sourceDir,
+      action: "checkout",
+      refName: "without-subproject",
+      worktreeSlug: "deferred-case-check",
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    createDeps(),
+  );
+
+  const flippedDrivePath = result.worktree.worktreePath.replace(
+    /^([a-zA-Z]):/,
+    (_, drive: string) =>
+      `${drive === drive.toLowerCase() ? drive.toUpperCase() : drive.toLowerCase()}:`,
+  );
+  await expect(waitForDeferredPaseoWorktree(flippedDrivePath)).rejects.toThrow(
+    "Selected project directory is missing from the worktree",
+  );
+});
+
 test("passes untrusted: true to worktree.create.after and workspace.create.after for cross-repository checkouts and false for normal workspaces", async () => {
   const { repoDir, tempDir } = createGitHubPrRemoteRepo();
   cleanupPaths.push(tempDir);

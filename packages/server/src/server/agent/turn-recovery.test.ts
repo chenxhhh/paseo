@@ -36,7 +36,6 @@ describe("classifyTurnEnding", () => {
       classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: assistantItem(),
-        hadToolActivity: true,
       }).retryable,
     ).toBe(false);
   });
@@ -45,7 +44,6 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: toolItem(),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("abnormal_end");
@@ -55,23 +53,20 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: { type: "reasoning", text: "..." },
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
   });
 
   test("completed turn with no items is retryable", () => {
-    expect(
-      classifyTurnEnding({ outcome: "completed", lastTimelineItem: null, hadToolActivity: false })
-        .retryable,
-    ).toBe(true);
+    expect(classifyTurnEnding({ outcome: "completed", lastTimelineItem: null }).retryable).toBe(
+      true,
+    );
   });
 
   test("completed turn whose last assistant message is the rate-limit error is retryable", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: assistantItem("429 too many requests"),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("rate_limit");
@@ -91,7 +86,6 @@ describe("classifyTurnEnding", () => {
       classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: assistantItem(report),
-        hadToolActivity: true,
       }).retryable,
     ).toBe(false);
   });
@@ -101,7 +95,6 @@ describe("classifyTurnEnding", () => {
       classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: assistantItem("表格里 507 行已核对，均无问题。"),
-        hadToolActivity: true,
       }).retryable,
     ).toBe(false);
   });
@@ -111,7 +104,6 @@ describe("classifyTurnEnding", () => {
       classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: assistantItem("L1429 行的检查已通过"),
-        hadToolActivity: true,
       }).retryable,
     ).toBe(false);
     expect(
@@ -119,7 +111,6 @@ describe("classifyTurnEnding", () => {
         outcome: "failed",
         error: "L1429 not found",
         lastTimelineItem: null,
-        hadToolActivity: false,
       }).retryable,
     ).toBe(false);
   });
@@ -129,7 +120,6 @@ describe("classifyTurnEnding", () => {
       const decision = classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: assistantItem(text),
-        hadToolActivity: true,
       });
       expect(decision.retryable).toBe(true);
       expect(decision.reason).toBe("server_error");
@@ -141,7 +131,6 @@ describe("classifyTurnEnding", () => {
       const decision = classifyTurnEnding({
         outcome: "completed",
         lastTimelineItem: toolItem({ status }),
-        hadToolActivity: false,
       });
       expect(decision.retryable).toBe(true);
     }
@@ -152,7 +141,6 @@ describe("classifyTurnEnding", () => {
       classifyTurnEnding({
         outcome: "canceled",
         lastTimelineItem: toolItem(),
-        hadToolActivity: true,
       }).retryable,
     ).toBe(false);
   });
@@ -162,7 +150,6 @@ describe("classifyTurnEnding", () => {
       outcome: "failed",
       error: "429 too many requests (abc/def)",
       lastTimelineItem: null,
-      hadToolActivity: false,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("rate_limit");
@@ -175,7 +162,6 @@ describe("classifyTurnEnding", () => {
       outcome: "failed",
       error: "429 too many requests (abc/def)",
       lastTimelineItem: assistantItem("审计完成：全部通过，507 个样本无回归。"),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(false);
   });
@@ -187,7 +173,6 @@ describe("classifyTurnEnding", () => {
       lastTimelineItem: assistantItem(
         "[System Error] 429 too many requests (abc/def)\n\nvery long diagnostic text ".repeat(20),
       ),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("rate_limit");
@@ -200,7 +185,6 @@ describe("classifyTurnEnding", () => {
           outcome: "failed",
           error,
           lastTimelineItem: null,
-          hadToolActivity: false,
         }).retryable,
       ).toBe(true);
     }
@@ -212,7 +196,6 @@ describe("classifyTurnEnding", () => {
       error:
         "API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request",
       lastTimelineItem: null,
-      hadToolActivity: false,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("network_error");
@@ -224,7 +207,6 @@ describe("classifyTurnEnding", () => {
       lastTimelineItem: assistantItem(
         "API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request",
       ),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("network_error");
@@ -234,7 +216,6 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: toolItem(),
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
   });
@@ -245,7 +226,6 @@ describe("classifyTurnEnding", () => {
         outcome: "failed",
         error: "invalid model id",
         lastTimelineItem: null,
-        hadToolActivity: false,
       }).retryable,
     ).toBe(false);
   });
@@ -254,7 +234,6 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: { type: "compaction", status: "completed", trigger: "manual" },
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(false);
   });
@@ -263,7 +242,6 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: { type: "compaction", status: "completed", trigger: "auto" },
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(false);
   });
@@ -274,7 +252,6 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: { type: "compaction", status: "completed" },
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(false);
   });
@@ -283,10 +260,52 @@ describe("classifyTurnEnding", () => {
     const decision = classifyTurnEnding({
       outcome: "completed",
       lastTimelineItem: { type: "compaction", status: "loading", trigger: "manual" },
-      hadToolActivity: true,
     });
     expect(decision.retryable).toBe(true);
     expect(decision.reason).toBe("abnormal_end");
+  });
+
+  test("completed turn ending on a prior auto-continue notice is retryable, while user_message and synthetic daemon items are not", () => {
+    const noticeDecision = classifyTurnEnding({
+      outcome: "completed",
+      lastTimelineItem: assistantItem("[Auto-continue] rate limited, retrying in 5s (1/10)"),
+      turnProducedModelOutput: false,
+    });
+    expect(noticeDecision.retryable).toBe(true);
+    expect(noticeDecision.reason).toBe("abnormal_end");
+
+    for (const lastTimelineItem of [
+      { type: "user_message", text: "go", messageId: "u1" } as const,
+      toolItem({ callId: "paseo-system:heartbeat-1", name: "System" }),
+    ]) {
+      const decision = classifyTurnEnding({
+        outcome: "completed",
+        lastTimelineItem,
+        turnProducedModelOutput: false,
+      });
+      expect(decision.retryable).toBe(false);
+    }
+  });
+
+  test("failed turn with transient error retries when turnProducedModelOutput is false even if lastTimelineItem is an earlier assistant answer", () => {
+    const decision = classifyTurnEnding({
+      outcome: "failed",
+      error: "429 too many requests",
+      lastTimelineItem: assistantItem("Earlier reply"),
+      turnProducedModelOutput: false,
+    });
+    expect(decision.retryable).toBe(true);
+    expect(decision.reason).toBe("rate_limit");
+  });
+
+  test("failed turn whose last timeline item is a prior auto-continue notice still retries transient errors", () => {
+    const decision = classifyTurnEnding({
+      outcome: "failed",
+      error: "429 too many requests",
+      lastTimelineItem: assistantItem("[Auto-continue] rate limited, retrying in 5s (1/10)"),
+    });
+    expect(decision.retryable).toBe(true);
+    expect(decision.reason).toBe("rate_limit");
   });
 });
 

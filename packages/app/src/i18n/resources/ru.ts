@@ -263,6 +263,7 @@ export const ru: TranslationResources = {
       scopeGlobalHint: "Доступно во всех проектах",
       labelRequired: "Укажите название",
       promptRequired: "Укажите промпт",
+      limitReached: "Достигнут лимит быстрых команд ({{max}})",
     },
     github: {
       searching: "Идет поиск...",
@@ -1328,6 +1329,7 @@ export const ru: TranslationResources = {
       addTitle: "Новая колонка",
       namePlaceholder: "Название колонки",
       renameTitle: "Переименовать колонку",
+      duplicateName: "Колонка с таким именем уже существует",
       moveLeft: "Сдвинуть влево",
       moveRight: "Сдвинуть вправо",
       remove: "Удалить колонку",

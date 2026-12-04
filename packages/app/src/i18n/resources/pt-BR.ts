@@ -262,6 +262,7 @@ export const ptBR: TranslationResources = {
       scopeGlobalHint: "Disponível em todos os projetos",
       labelRequired: "O rótulo é obrigatório",
       promptRequired: "O prompt é obrigatório",
+      limitReached: "Limite máximo de {{max}} comandos rápidos atingido",
     },
     github: {
       searching: "Buscando...",
@@ -1333,6 +1334,7 @@ export const ptBR: TranslationResources = {
       addTitle: "Nova coluna",
       namePlaceholder: "Nome da coluna",
       renameTitle: "Renomear coluna",
+      duplicateName: "Já existe uma coluna com este nome",
       moveLeft: "Mover para a esquerda",
       moveRight: "Mover para a direita",
       remove: "Remover coluna",

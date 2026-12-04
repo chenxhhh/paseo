@@ -157,6 +157,7 @@ import {
 import {
   AUTO_CONTINUE_PROMPT,
   MAX_AUTO_CONTINUE_ATTEMPTS,
+  RECOVERY_NOTICE_PREFIX,
   SYSTEM_ERROR_PREFIX,
   autoContinueDelayMs,
   classifyTurnEnding,
@@ -606,6 +607,8 @@ export type ActiveTurnSteerDispatchResult =
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** @internal Distinguishes turn auto-recovery prompts from new user prompts. */
+  isTurnRecovery?: boolean;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
@@ -625,7 +628,7 @@ function stripSteerOptions(
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, isTurnRecovery: _isTurnRecovery, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -1306,6 +1309,7 @@ export class AgentManager {
   >();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private readonly turnRecovery = new Map<string, TurnRecoveryState>();
+  private readonly foregroundTurnProducedOutput = new Set<string>();
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
@@ -4990,6 +4994,10 @@ export class AgentManager {
       if (isReplacement) {
         agent.pendingReplacement = false;
       }
+      if (!options?.isTurnRecovery) {
+        this.cancelScheduledTurnRecovery(agentId);
+      }
+      this.foregroundTurnProducedOutput.delete(agent.id);
       const turnStartedAt = new Date();
       this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       agent.activeForegroundTurnId = turnId;
@@ -5005,50 +5013,7 @@ export class AgentManager {
         { type: "turn_started", provider: agent.provider, turnId },
         { timestamp: turnStartedAt.toISOString() },
       );
-      const stagedSubmittedPromptEcho = options?.clientMessageId
-        ? pendingRun.stagedEvents.find(
-            (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
-              event.type === "timeline" &&
-              event.item.type === "user_message" &&
-              event.item.clientMessageId === options.clientMessageId,
-          )
-        : undefined;
-      if (options?.clientMessageId) {
-        // Not awaited: the start is already settled, so awaiting would let live provider events
-        // run ahead of the staged ones below. The timeline commits writes in call order, and
-        // stream handling waits for it before publishing anything else.
-        const clientMessageId = options.clientMessageId;
-        const write = this.recordSubmittedPrompt(
-          agent,
-          effectivePrompt,
-          clientMessageId,
-          "accepted",
-          {
-            messageId: clientMessageId,
-            turnId,
-            uploadedImages: options.uploadedImages,
-            providerMessageId:
-              stagedSubmittedPromptEcho?.item.type === "user_message"
-                ? stagedSubmittedPromptEcho.item.messageId
-                : undefined,
-            providerPromptText:
-              stagedSubmittedPromptEcho?.item.type === "user_message"
-                ? stagedSubmittedPromptEcho.item.text
-                : renderProviderPromptText(effectivePrompt),
-          },
-        ).finally(() => {
-          this.pendingSubmittedPrompts.delete(clientMessageId);
-        });
-        this.trackTimelineWrite(agent.id, write);
-      }
-      for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
-        const isAcceptedTurnStart =
-          stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
-        if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
-          continue;
-        }
-        this.enqueueSessionEvent(agent.id, stagedEvent);
-      }
+      this.recordAcceptedTurnSubmission(agent, pendingRun, turnId, effectivePrompt, options);
       this.emitState(agent);
       this.logger.trace(
         {
@@ -5731,6 +5696,7 @@ export class AgentManager {
   }
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+    this.cancelScheduledTurnRecovery(agentId);
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
@@ -6629,6 +6595,8 @@ export class AgentManager {
     agent: LiveManagedAgent,
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
+    this.cancelScheduledTurnRecovery(agent.id);
+    this.foregroundTurnProducedOutput.delete(agent.id);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
@@ -6670,6 +6638,8 @@ export class AgentManager {
 
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
+    this.cancelScheduledTurnRecovery(agentId);
+    this.foregroundTurnProducedOutput.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.clearProviderBackgroundWork(agentId);
@@ -6977,6 +6947,71 @@ export class AgentManager {
     );
   }
 
+  private async tryScheduleTurnRecovery(
+    agent: ActiveManagedAgent,
+    event: AgentStreamEvent,
+    turnProducedModelOutput: boolean,
+  ): Promise<void> {
+    try {
+      await this.maybeScheduleTurnRecovery(agent, event, turnProducedModelOutput);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "agent.manager.turn_recovery.schedule_failed",
+      );
+    }
+  }
+
+  private recordAcceptedTurnSubmission(
+    agent: ActiveManagedAgent,
+    pendingRun: ReturnType<AgentRunState["createPendingRun"]>,
+    turnId: string,
+    effectivePrompt: Parameters<AgentManager["recordSubmittedPrompt"]>[1],
+    options: AgentPromptSubmissionOptions | undefined,
+  ): void {
+    const stagedSubmittedPromptEcho = options?.clientMessageId
+      ? pendingRun.stagedEvents.find(
+          (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+            event.type === "timeline" &&
+            event.item.type === "user_message" &&
+            event.item.clientMessageId === options.clientMessageId,
+        )
+      : undefined;
+    if (options?.clientMessageId) {
+      const clientMessageId = options.clientMessageId;
+      const write = this.recordSubmittedPrompt(
+        agent,
+        effectivePrompt,
+        clientMessageId,
+        "accepted",
+        {
+          messageId: clientMessageId,
+          turnId,
+          uploadedImages: options.uploadedImages,
+          providerMessageId:
+            stagedSubmittedPromptEcho?.item.type === "user_message"
+              ? stagedSubmittedPromptEcho.item.messageId
+              : undefined,
+          providerPromptText:
+            stagedSubmittedPromptEcho?.item.type === "user_message"
+              ? stagedSubmittedPromptEcho.item.text
+              : renderProviderPromptText(effectivePrompt),
+        },
+      ).finally(() => {
+        this.pendingSubmittedPrompts.delete(clientMessageId);
+      });
+      this.trackTimelineWrite(agent.id, write);
+    }
+    for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
+      const isAcceptedTurnStart =
+        stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
+      if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
+        continue;
+      }
+      this.enqueueSessionEvent(agent.id, stagedEvent);
+    }
+  }
+
   private async handleStreamEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -7037,10 +7072,13 @@ export class AgentManager {
 
     if (!options?.fromHistory) {
       if (isTurnTerminalEvent(event)) {
+        const turnProducedModelOutput = isForegroundEvent
+          ? this.foregroundTurnProducedOutput.delete(agent.id)
+          : false;
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
           this.finalizeForegroundTurn(agent, eventTurnId);
-          await this.maybeScheduleTurnRecovery(agent, event);
+          await this.tryScheduleTurnRecovery(agent, event, turnProducedModelOutput);
         } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
           // Publish autonomous readiness only after the tracked run has settled.
           this.emitState(agent);
@@ -7578,6 +7616,16 @@ export class AgentManager {
       onRecorded?: () => void;
     },
   ): Promise<void> {
+    const activeAgent = this.agents.get(agentId);
+    if (
+      activeAgent &&
+      turnId !== undefined &&
+      activeAgent.activeForegroundTurnId === turnId &&
+      item.type !== "user_message" &&
+      !(item.type === "tool_call" && isSyntheticDaemonMessageItem(item))
+    ) {
+      this.foregroundTurnProducedOutput.add(agentId);
+    }
     const event: AgentStreamEvent = {
       type: "timeline",
       item,
@@ -7885,8 +7933,9 @@ export class AgentManager {
   private async maybeScheduleTurnRecovery(
     agent: ActiveManagedAgent,
     terminal: AgentStreamEvent,
+    turnProducedModelOutput: boolean,
   ): Promise<void> {
-    if (agent.pendingReplacement || agent.internal || agent.background) {
+    if (agent.pendingReplacement || agent.internal || agent.background || agent.historySaveError) {
       return;
     }
     if (terminal.type === "turn_canceled") {
@@ -7897,34 +7946,24 @@ export class AgentManager {
       return;
     }
 
-    const rows = await this.timeline.readRows({ agentId: agent.id });
-    const timeline = rows.map((row) => row.item);
-    const lastItem = timeline.length > 0 ? timeline[timeline.length - 1] : null;
-    const hadToolActivity = timeline.some(
-      (item) =>
-        item.type === "tool_call" && !item.agentMessage && !isSyntheticDaemonMessageItem(item),
-    );
+    const lastItem = await this.timeline.lastItem({ agentId: agent.id });
     const decision =
       terminal.type === "turn_failed"
         ? classifyTurnEnding({
             outcome: "failed",
             error: terminal.error,
             lastTimelineItem: lastItem,
-            hadToolActivity,
+            turnProducedModelOutput,
           })
         : classifyTurnEnding({
             outcome: "completed",
             lastTimelineItem: lastItem,
-            hadToolActivity,
+            turnProducedModelOutput,
           });
 
     if (!decision.retryable) {
-      // A healthy turn (or one with a final assistant message) resets the loop.
-      const existing = this.turnRecovery.get(agent.id);
-      if (existing) {
-        existing.consecutive = 0;
-        existing.awaitingStart = false;
-      }
+      // A healthy turn (or one with a final assistant message) cancels any loop.
+      this.cancelScheduledTurnRecovery(agent.id);
       return;
     }
 
@@ -7954,12 +7993,29 @@ export class AgentManager {
     state.timer = setTimeout(() => {
       state.timer = null;
       state.awaitingStart = true;
-      void this.fireTurnRecovery(agent.id).catch((error) => {
+      void this.fireTurnRecovery(agent.id).catch(async (error) => {
         this.cancelScheduledTurnRecovery(agent.id);
         this.logger.warn(
           { err: error, agentId: agent.id },
           "agent.manager.turn_recovery.fire_failed",
         );
+        const current = this.agents.get(agent.id);
+        if (current && !current.pendingReplacement) {
+          this.raiseErrorAttention(current);
+          this.emitState(current);
+          try {
+            await this.recordAndDispatchTimelineItem(
+              current.id,
+              {
+                type: "assistant_message",
+                text: `${RECOVERY_NOTICE_PREFIX} could not start automatic recovery; check the agent`,
+              },
+              current.provider,
+            );
+          } catch {
+            // Timeline may already be closed during teardown.
+          }
+        }
       });
     }, delayMs);
   }
@@ -7988,15 +8044,18 @@ export class AgentManager {
       return;
     }
     try {
-      await startAgentRun(
+      const dispatched = await startAgentRun(
         this,
         agentId,
         formatSystemNotificationPrompt(AUTO_CONTINUE_PROMPT),
         this.logger,
         // `idleOnly: true` ensures a turn started in the window after the guard above
         // aborts recovery cleanly instead of replacing/interrupting the new turn.
-        { replaceRunning: false, idleOnly: true },
+        { replaceRunning: false, idleOnly: true, isTurnRecovery: true },
       );
+      if (dispatched.disposition === "turn_started") {
+        await dispatched.started;
+      }
     } catch (error) {
       if (error instanceof AgentTurnBusyError) {
         this.cancelScheduledTurnRecovery(agentId);

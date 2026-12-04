@@ -21,11 +21,19 @@ export function createQuickCommandId(): string {
   return `qc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function sliceByCodePoints(value: string, maxCodePoints: number): string {
+  return [...value].slice(0, maxCodePoints).join("");
+}
+
+export function canAddQuickCommand(commands: readonly QuickCommand[]): boolean {
+  return commands.length < MAX_QUICK_COMMANDS;
+}
+
 function clampText(value: unknown, maxLength: number): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed.length === 0) return null;
-  return [...trimmed].slice(0, maxLength).join("");
+  return sliceByCodePoints(trimmed, maxLength);
 }
 
 function normalizeScope(value: unknown): QuickCommandScope | null {
@@ -107,7 +115,8 @@ export function quickCommandPromptPreview(prompt: string, maxLength = 80): strin
       .map((line) => line.trim())
       .find((line) => line.length > 0) ?? "";
   const collapsed = firstLine.replace(/\s+/g, " ");
-  return [...collapsed].slice(0, maxLength).join("") + (collapsed.length > maxLength ? "…" : "");
+  const codePoints = [...collapsed];
+  return codePoints.length > maxLength ? codePoints.slice(0, maxLength).join("") + "…" : collapsed;
 }
 
 /** Builds the composer text with `prompt` spliced in at the cursor, adding a

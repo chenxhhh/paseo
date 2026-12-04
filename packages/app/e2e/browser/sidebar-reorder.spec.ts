@@ -102,7 +102,7 @@ test("projects and pinned chats reorder while ordinary workspaces stay newest fi
     const firstProjectTestId = `sidebar-project-row-${projectEquivalenceViewKey(firstProject.projectKey)}`;
     const secondProjectTestId = `sidebar-project-row-${projectEquivalenceViewKey(secondProject.projectKey)}`;
     await quickDragFirstRowAfterSecond(
-      page.locator(`[data-testid="${firstProjectTestId}"], [data-testid="${secondProjectTestId}"]`),
+      page.getByTestId(firstProjectTestId).or(page.getByTestId(secondProjectTestId)),
       pressProjectRow,
     );
     const firstWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${firstProject.workspaceId}`;
@@ -492,7 +492,7 @@ test("a Manual drag in a collapsed group keeps the open workspace's saved place"
     );
     await selectWorkspaceSort(page, "Manual");
     const rows = workspaceRows(page, ids);
-    const toggle = page.getByTestId(`sidebar-project-show-more-${projectKey}`);
+    const toggle = compactProjectRows(page, seed).group.getByLabel(/^(Show more|Show less)$/);
     await expectWorkspaceOrder(rows, ids.slice(0, 7));
     await toggle.click();
     await openWorkspaceRow(page, ids[9]!);

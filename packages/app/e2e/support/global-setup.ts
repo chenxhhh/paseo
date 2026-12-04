@@ -131,8 +131,6 @@ function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): 
   // Spawns Node directly to bypass Windows .cmd shim execution restrictions without shell: true.
   const child = spawn(process.execPath, [expoCli, "start", "--web", "--port", String(port)], {
     cwd: appDir,
-    // Windows resolves npx to npx.cmd, which Node only spawns through a shell.
-    shell: process.platform === "win32",
     env: {
       ...process.env,
       BROWSER: "none",

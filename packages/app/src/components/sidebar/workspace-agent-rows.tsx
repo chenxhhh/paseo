@@ -1,11 +1,14 @@
-import { memo, useCallback } from "react";
+import { memo, useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusRing } from "@/components/status-ring";
 import { formatCompactTimeAgo } from "@/utils/time";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceAgentRowSummary } from "@/utils/workspace-agent-rows";
+
+const RELATIVE_TIME_TICK_MS = 60_000;
+const incrementTick = (tick: number) => tick + 1;
 
 /**
  * The inline agent activity under a workspace row — the piece the sidebar's single status
@@ -17,26 +20,33 @@ import type { WorkspaceAgentRowSummary } from "@/utils/workspace-agent-rows";
 export const WorkspaceAgentRows = memo(function WorkspaceAgentRows({
   agents,
   backdrop,
-  onAgentPress,
+  nested = false,
 }: {
   agents: readonly WorkspaceAgentRowSummary[];
   backdrop: SidebarSurfaceBackdrop;
-  /** Activating a row goes where the workspace's agent list lives. */
-  onAgentPress?: (agent: WorkspaceAgentRowSummary) => void;
+  nested?: boolean;
 }) {
+  const [, setMinuteTick] = useState(0);
+  useEffect(() => {
+    if (agents.length === 0) {
+      return;
+    }
+    const tick = () => setMinuteTick(incrementTick);
+    const timer = setInterval(tick, RELATIVE_TIME_TICK_MS);
+    return () => clearInterval(timer);
+  }, [agents.length]);
+
   if (agents.length === 0) {
     return null;
   }
 
   return (
-    <View style={styles.container} testID="sidebar-workspace-agent-rows">
+    <View
+      style={[styles.container, nested && styles.containerNested]}
+      testID="sidebar-workspace-agent-rows"
+    >
       {agents.map((agent) => (
-        <AgentActivityRow
-          key={agent.agentId}
-          agent={agent}
-          backdrop={backdrop}
-          onPress={onAgentPress}
-        />
+        <AgentActivityRow key={agent.agentId} agent={agent} backdrop={backdrop} />
       ))}
     </View>
   );
@@ -45,22 +55,17 @@ export const WorkspaceAgentRows = memo(function WorkspaceAgentRows({
 function AgentActivityRow({
   agent,
   backdrop,
-  onPress,
 }: {
   agent: WorkspaceAgentRowSummary;
   backdrop: SidebarSurfaceBackdrop;
-  onPress?: (agent: WorkspaceAgentRowSummary) => void;
 }) {
-  const label = agent.title ?? "Agent";
+  const { t } = useTranslation();
+  const label = agent.title ?? t("workspace.tabs.fallback.agent");
   const time = formatCompactTimeAgo(agent.activityAt);
   const isHoverBackdrop = backdrop === "surfaceSidebarHover";
   const isSelectedBackdrop = backdrop === "surfaceSidebarSelected";
-  // Declared before any conditional return so the hook order never varies.
-  const handlePress = useCallback(() => {
-    onPress?.(agent);
-  }, [agent, onPress]);
 
-  const body = (
+  return (
     <View style={styles.row}>
       <View style={styles.dotSlot}>
         {agent.bucket === "running" ? (
@@ -89,21 +94,6 @@ function AgentActivityRow({
         {time}
       </Text>
     </View>
-  );
-
-  if (!onPress) {
-    return body;
-  }
-
-  return (
-    <PressHighlight
-      onPress={handlePress}
-      testID={`sidebar-workspace-agent-row-${agent.agentId}`}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-    >
-      {body}
-    </PressHighlight>
   );
 }
 
@@ -136,6 +126,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: 28,
     paddingRight: theme.spacing[2],
     paddingTop: 1,
+  },
+  containerNested: {
+    paddingLeft: 36,
   },
   row: {
     flexDirection: "row",

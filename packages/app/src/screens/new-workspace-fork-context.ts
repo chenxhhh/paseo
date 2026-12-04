@@ -22,8 +22,8 @@ export function remapDraftCwdToWorkspace(input: {
   const cwd = input.cwd.trim();
   const sourceDirectory = input.sourceDirectory?.trim();
   const workspaceDirectory = input.workspaceDirectory.trim();
-  if (!cwd) {
-    return workspaceDirectory;
+  if (!cwd || !workspaceDirectory) {
+    return workspaceDirectory || cwd;
   }
   const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   const normalizedWorkspace = workspaceDirectory.replace(/\\/g, "/").replace(/\/+$/, "");

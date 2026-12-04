@@ -33,7 +33,7 @@ test.describe("workspace board", () => {
       await page.getByTestId("board-manage-create-modal").getByRole("textbox").fill("Verified");
       await page
         .getByTestId("board-manage-create-modal")
-        .getByRole("button", { name: /save|rename|submit|ok/i })
+        .getByRole("button", { name: /create|save|rename|submit|ok/i })
         .first()
         .click();
       await page.getByTestId("board-manage-done").click();

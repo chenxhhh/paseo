@@ -2,8 +2,6 @@ import { describe, expect, test } from "vitest";
 import {
   cloneDefaultWorkspaceStatuses,
   getDefaultWorkspaceStatusId,
-  getWorkspaceStatusFromGroupKey,
-  getWorkspaceStatusGroupKey,
   getWorkspaceUserStatus,
   makeWorkspaceStatusId,
   normalizeWorkspaceStatuses,
@@ -91,16 +89,5 @@ describe("status removal", () => {
     expect(resolveStatusRemovalReassignment({ removedStatusId: "todo", statuses })).toEqual({
       reassignTo: "in-progress",
     });
-  });
-});
-
-describe("group key codec", () => {
-  test("round-trips ids, including ones the encodeURIComponent would escape", () => {
-    const statuses = cloneDefaultWorkspaceStatuses();
-    const key = getWorkspaceStatusGroupKey("in-progress");
-    expect(getWorkspaceStatusFromGroupKey(key, statuses)).toBe("in-progress");
-    expect(getWorkspaceStatusFromGroupKey("user-status:todo", statuses)).toBe("todo");
-    expect(getWorkspaceStatusFromGroupKey("user-status:gone", statuses)).toBeNull();
-    expect(getWorkspaceStatusFromGroupKey("needs_input", statuses)).toBeNull();
   });
 });

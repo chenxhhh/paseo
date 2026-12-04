@@ -33,5 +33,5 @@ export function useQuickCommands(projectId: string | null) {
     [settings.quickCommands, updateSettings],
   );
 
-  return { commands, upsert, remove };
+  return { commands, allCommands: settings.quickCommands, upsert, remove };
 }

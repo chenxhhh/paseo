@@ -1587,4 +1587,55 @@ describe("checkout approval state on open and unarchive", () => {
     expect(workspaceRegistry.isPublicationDeferred(record.workspaceId)).toBe(false);
     expect(publishedIds).toEqual([record.workspaceId]);
   });
+
+  test("createWorkspaceForWorktree inherits overlapping active caller projectId and falls back when caller project is archived", async () => {
+    const dirs = createCheckoutDirs("caller-project-inherit");
+    const wt1 = path.join(dirs.worktreePath, "wt-1");
+    const wt2 = path.join(dirs.worktreePath, "wt-2");
+    mkdirSync(wt1, { recursive: true });
+    mkdirSync(wt2, { recursive: true });
+    gitRoots.add(wt1);
+    gitRoots.add(wt2);
+    const customProject = await projectRegistry.getOrCreateActiveByRoot({
+      rootPath: path.join(tmpDir, "custom-proj-root"),
+      kind: "git",
+      displayName: "Custom Group",
+      timestamp: ARCHIVED_AT,
+    });
+    const parent = createPersistedWorkspaceRecord({
+      workspaceId: "ws-caller-parent",
+      projectId: customProject.projectId,
+      cwd: dirs.sourceCwd,
+      kind: "local_checkout",
+      displayName: "parent",
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert(parent);
+
+    const inheritedChild = await provisioning.createWorkspaceForWorktree({
+      sourceCwd: dirs.sourceCwd,
+      repoRoot: dirs.sourceCwd,
+      cwd: wt1,
+      worktreeRoot: wt1,
+      branch: "wt-1",
+      baseBranch: "main",
+      title: null,
+      callerWorkspaceId: parent.workspaceId,
+    });
+    expect(inheritedChild.projectId).toBe(customProject.projectId);
+
+    await projectRegistry.archive(customProject.projectId, ARCHIVED_AT);
+    const fallbackChild = await provisioning.createWorkspaceForWorktree({
+      sourceCwd: dirs.sourceCwd,
+      repoRoot: dirs.sourceCwd,
+      cwd: wt2,
+      worktreeRoot: wt2,
+      branch: "wt-2",
+      baseBranch: "main",
+      title: null,
+      callerWorkspaceId: parent.workspaceId,
+    });
+    expect(fallbackChild.projectId).not.toBe(customProject.projectId);
+  });
 });

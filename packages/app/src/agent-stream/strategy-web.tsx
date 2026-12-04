@@ -725,12 +725,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scheduler.schedule();
   });
 
-  const measureVirtualizedRows = useStableEvent(() => {
+  const hasMeasurableScrollContainer = () => {
     const container = scrollContainerRef.current;
-    if (
-      !container ||
-      (!hasLayoutBox(container) && container.offsetWidth === 0 && container.offsetHeight === 0)
-    ) {
+    return Boolean(
+      container &&
+      (hasLayoutBox(container) || container.offsetWidth !== 0 || container.offsetHeight !== 0),
+    );
+  };
+
+  const measureVirtualizedRows = useStableEvent(() => {
+    if (!hasMeasurableScrollContainer()) {
       return false;
     }
     let resized = false;
@@ -749,6 +753,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   });
 
   const flushVirtualizedRowMeasurements = useStableEvent(() => {
+    if (!hasMeasurableScrollContainer()) {
+      return false;
+    }
     const elements = contentRef.current?.querySelectorAll<HTMLElement>(
       "[data-history-row-id][data-index]",
     );
@@ -756,8 +763,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const pendingResizes: Array<{ index: number; height: number }> = [];
     for (const element of elements) {
       const index = Number(element.dataset.index);
+      const measurement = rowVirtualizer.measurementsCache[index];
+      if (!measurement || measurement.size === undefined) continue;
       const height = measureVirtualElement(element, undefined, rowVirtualizer);
-      if (rowVirtualizer.measurementsCache[index]?.size === height) continue;
+      if (measurement.size === height) continue;
       pendingResizes.push({ index, height });
     }
     if (pendingResizes.length === 0) return false;

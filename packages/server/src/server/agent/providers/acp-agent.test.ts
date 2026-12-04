@@ -6693,4 +6693,194 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       vi.useRealTimers();
     }
   });
+
+  test("steerActiveTurn queues before denying permissions so immediate end_turn still delivers the steer", async () => {
+    const session = createSession();
+    const resolvers: Array<(value: PromptResponse) => void> = [];
+    const prompt = vi.fn(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = {
+      prompt,
+      signal: new AbortController().signal,
+    };
+
+    const { turnId } = await session.startTurn("first");
+    const internals = asInternals<ACPSessionInternals>(session);
+    internals.pendingPermissions.set("perm-1", {
+      request: { id: "perm-1", provider: "claude-acp", name: "Bash", kind: "tool" },
+      options: [{ optionId: "reject", name: "Reject", kind: "reject_once" }],
+      resolve: () => {
+        // Provider finishes the blocked prompt immediately once the permission is denied.
+        resolvers[0]?.({ stopReason: "end_turn" });
+      },
+      reject: () => undefined,
+      turnId,
+    });
+
+    const steerResult = await session.steerActiveTurn("follow-up steer", {
+      expectedTurnId: turnId,
+      clearPendingPermissions: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(steerResult).toEqual({ status: "accepted" });
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(prompt).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt: [{ type: "text", text: "follow-up steer" }],
+      }),
+    );
+  });
+
+  test("steerActiveTurn rejects steers received while an interrupt is in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createSession();
+      const prompt = vi.fn(() => new Promise<PromptResponse>(() => {}));
+      const cancel = vi.fn(async () => undefined);
+      asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+      asInternals<ACPSessionInternals>(session).connection = {
+        prompt,
+        cancel,
+        signal: new AbortController().signal,
+      };
+
+      const { turnId } = await session.startTurn("first");
+      const interrupting = session.interrupt();
+      const steerDuringInterrupt = await session.steerActiveTurn("late steer", {
+        expectedTurnId: turnId,
+      });
+
+      expect(steerDuringInterrupt).toEqual({ status: "unavailable" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await interrupting;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("surfaces undelivered queued steers when the active prompt fails", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    const resolvers: Array<{ reject: (error: Error) => void }> = [];
+    const prompt = vi.fn(
+      () =>
+        new Promise<PromptResponse>((_resolve, reject) => {
+          resolvers.push({ reject });
+        }),
+    );
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = {
+      prompt,
+      signal: new AbortController().signal,
+    };
+    session.subscribe((event) => events.push(event));
+
+    const { turnId } = await session.startTurn("first");
+    await session.steerActiveTurn("queued before crash", { expectedTurnId: turnId });
+
+    resolvers[0]?.reject(new Error("transport closed"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const failed = events.find((event) => event.type === "turn_failed");
+    const notice = events.find(
+      (event) => event.type === "timeline" && event.item.type === "assistant_message",
+    );
+    expect(
+      (failed && "diagnostic" in failed && String(failed.diagnostic).includes("1")) ||
+        (notice &&
+          notice.type === "timeline" &&
+          notice.item.type === "assistant_message" &&
+          notice.item.text.includes("not delivered")),
+    ).toBe(true);
+  });
+
+  test("does not auto-continue todo plan-yield in plan mode and closes with a message after max retries", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    const resolvers: Array<(value: PromptResponse) => void> = [];
+    const prompt = vi.fn(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = {
+      prompt,
+      signal: new AbortController().signal,
+    };
+    session.subscribe((event) => events.push(event));
+
+    await session.startTurn("draft plan");
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "current_mode_update",
+        currentModeId: "plan",
+      },
+    });
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "plan",
+        entries: [{ content: "Step 1", status: "pending", priority: "medium" }],
+      },
+    });
+    resolvers[0]!({ stopReason: "end_turn" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(events.some((event) => event.type === "turn_completed")).toBe(true);
+
+    // Non-plan mode hits max 3 continues and emits a closing assistant message before turn_completed.
+    const buildSession = createSession();
+    const buildEvents: AgentStreamEvent[] = [];
+    const buildResolvers: Array<(value: PromptResponse) => void> = [];
+    const buildPrompt = vi.fn(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          buildResolvers.push(resolve);
+        }),
+    );
+    asInternals<ACPSessionInternals>(buildSession).sessionId = "session-2";
+    asInternals<ACPSessionInternals>(buildSession).connection = {
+      prompt: buildPrompt,
+      signal: new AbortController().signal,
+    };
+    buildSession.subscribe((event) => buildEvents.push(event));
+
+    await buildSession.startTurn("do work");
+    for (let i = 0; i < 4; i += 1) {
+      await buildSession.sessionUpdate({
+        sessionId: "session-2",
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Step 1", status: "pending", priority: "medium" }],
+        },
+      });
+      buildResolvers[i]!({ stopReason: "end_turn" });
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(buildPrompt).toHaveBeenCalledTimes(4);
+    expect(
+      buildEvents.some(
+        (event) => event.type === "timeline" && event.item.type === "assistant_message",
+      ),
+    ).toBe(true);
+    expect(buildEvents.some((event) => event.type === "turn_completed")).toBe(true);
+  });
 });

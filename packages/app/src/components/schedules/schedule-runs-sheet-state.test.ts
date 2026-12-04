@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunsQueryResult } from "@/hooks/use-schedule-runs";
-import { resolveRunSheetBodyState } from "./schedule-runs-sheet-state";
+import {
+  canRunScheduleNow,
+  navigateToScheduleRunAgent,
+  resolveRunSheetBodyState,
+} from "./schedule-runs-sheet-state";
 
 const RUN: ScheduleRun = {
   id: "run-1",
@@ -93,5 +97,30 @@ describe("resolveRunSheetBodyState", () => {
         view: { kind: "detail", runId: RUN.id },
       }),
     ).toEqual({ kind: "loading" });
+  });
+});
+
+describe("canRunScheduleNow", () => {
+  it("allows active or paused new-agent schedules and rejects agent-targeted or completed ones", () => {
+    expect(canRunScheduleNow({ status: "active", target: { type: "new-agent" } })).toBe(true);
+    expect(canRunScheduleNow({ status: "paused", target: { type: "new-agent" } })).toBe(true);
+    expect(canRunScheduleNow({ status: "completed", target: { type: "new-agent" } })).toBe(false);
+    expect(canRunScheduleNow({ status: "active", target: { type: "agent" } })).toBe(false);
+  });
+});
+
+describe("navigateToScheduleRunAgent", () => {
+  it("closes the sheet before pushing the agent route", () => {
+    const order: string[] = [];
+    navigateToScheduleRunAgent({
+      serverId: "srv-1",
+      run: { ...RUN, workspaceId: "ws-1" },
+      onClose: () => order.push("close"),
+      push: (route) => order.push(`push:${route}`),
+    });
+    expect(order).toHaveLength(2);
+    expect(order[0]).toBe("close");
+    expect(order[1]).toContain("push:");
+    expect(order[1]).toContain("agent-1");
   });
 });

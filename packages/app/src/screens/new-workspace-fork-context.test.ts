@@ -45,6 +45,16 @@ describe("remapDraftCwdToWorkspace", () => {
       }),
     ).toBe("C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a\\packages\\web");
   });
+
+  it("returns cwd unchanged when workspaceDirectory is blank", () => {
+    expect(
+      remapDraftCwdToWorkspace({
+        cwd: "/repo/packages/app",
+        sourceDirectory: "/repo",
+        workspaceDirectory: "   ",
+      }),
+    ).toBe("/repo/packages/app");
+  });
 });
 
 describe("getWorkspaceNamingAttachments", () => {

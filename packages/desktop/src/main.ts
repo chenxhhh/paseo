@@ -37,6 +37,7 @@ import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
+  broadcastToLiveWindows,
   registerWindowManager,
   getMainWindowChromeOptions,
   getWindowBackgroundColor,
@@ -1239,21 +1240,7 @@ void runDesktopStartup({
 });
 
 function showDaemonShutdownDialog(): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (
-      win.isDestroyed() ||
-      win.webContents.isDestroyed() ||
-      win.webContents.isCrashed() ||
-      !win.webContents.mainFrame
-    ) {
-      continue;
-    }
-    try {
-      win.webContents.send("paseo:event:quitting", {});
-    } catch {
-      // Ignore if the render frame was disposed mid-flight.
-    }
-  }
+  broadcastToLiveWindows("paseo:event:quitting", {});
 }
 
 const quitLifecycle = createQuitLifecycle({

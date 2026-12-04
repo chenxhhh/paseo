@@ -263,6 +263,7 @@ export const ja: TranslationResources = {
       scopeGlobalHint: "すべてのプロジェクトで利用できます",
       labelRequired: "ラベルを入力してください",
       promptRequired: "プロンプトを入力してください",
+      limitReached: "クイックコマンドは最大 {{max}} 件までです",
     },
     github: {
       searching: "検索中...",
@@ -1323,6 +1324,7 @@ export const ja: TranslationResources = {
       addTitle: "新しい列",
       namePlaceholder: "列名",
       renameTitle: "列の名前を変更",
+      duplicateName: "同じ名前の列がすでに存在します",
       moveLeft: "左へ移動",
       moveRight: "右へ移動",
       remove: "列を削除",

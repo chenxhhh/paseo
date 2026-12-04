@@ -52,7 +52,7 @@ export function QuickCommandsButton({
   disabled = false,
 }: QuickCommandsButtonProps) {
   const { t } = useTranslation();
-  const { commands, upsert, remove } = useQuickCommands(projectId);
+  const { commands, allCommands, upsert, remove } = useQuickCommands(projectId);
   const [manageSheet, setManageSheet] = useState<"closed" | "list" | "new">("closed");
 
   const projectCommands = useMemo(
@@ -190,6 +190,7 @@ export function QuickCommandsButton({
         projectId={projectId}
         projectName={projectName}
         commands={commands}
+        allCommands={allCommands}
         onUpsert={upsert}
         onRemove={remove}
       />

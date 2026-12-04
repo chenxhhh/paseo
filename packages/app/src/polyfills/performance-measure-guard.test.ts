@@ -52,4 +52,21 @@ describe("polyfillPerformanceMeasureGuard", () => {
       performance.clearMeasures = originalClearMeasures;
     }
   });
+
+  it("rethrows errors for non-React performance.measure calls", () => {
+    const originalMeasure = performance.measure;
+    const measureSpy = vi.fn(() => {
+      throw new DOMException("The mark 'missing' does not exist.", "SyntaxError");
+    });
+    performance.measure = measureSpy as unknown as typeof performance.measure;
+
+    try {
+      polyfillPerformanceMeasureGuard();
+      expect(() => performance.measure("custom-app-measure", "missing")).toThrow(
+        "The mark 'missing' does not exist.",
+      );
+    } finally {
+      performance.measure = originalMeasure;
+    }
+  });
 });

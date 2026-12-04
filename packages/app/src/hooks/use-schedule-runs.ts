@@ -19,6 +19,18 @@ export function scheduleRunsQueryKey(serverId: string, scheduleId: string) {
 
 const SCHEDULE_RUNS_STALE_TIME_MS = 10_000;
 const SCHEDULE_RUNS_LIVE_POLL_MS = 5_000;
+export const MAX_SCHEDULE_RUNS = 200;
+
+export function normalizeScheduleRuns(runs: readonly ScheduleRun[]): ScheduleRun[] {
+  // The server stores runs ascending by startedAt; flip so the newest run is first.
+  return runs.toReversed().slice(0, MAX_SCHEDULE_RUNS);
+}
+
+export function resolveScheduleRunsRefetchInterval(
+  runs: readonly ScheduleRun[] | undefined,
+): number | false {
+  return runs?.some((run) => run.status === "running") ? SCHEDULE_RUNS_LIVE_POLL_MS : false;
+}
 
 export interface UseScheduleRunsOptions {
   serverId: string;
@@ -97,16 +109,11 @@ export function useScheduleRuns({
       if (payload.error) {
         throw new Error(payload.error);
       }
-      // The server stores runs ascending by startedAt; flip so the newest run
-      // is at the top of the list.
-      return payload.runs.toReversed();
+      return normalizeScheduleRuns(payload.runs);
     },
     enabled: queryEnabled,
     staleTimeMs: SCHEDULE_RUNS_STALE_TIME_MS,
-    refetchInterval: (activeQuery) =>
-      activeQuery.state.data?.some((run) => run.status === "running")
-        ? SCHEDULE_RUNS_LIVE_POLL_MS
-        : false,
+    refetchInterval: (activeQuery) => resolveScheduleRunsRefetchInterval(activeQuery.state.data),
     dataShape: "list",
   });
 

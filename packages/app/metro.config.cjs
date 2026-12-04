@@ -93,8 +93,8 @@ function wrapCacheStoreWithConcurrencyLimit(store, maxConcurrent = 64) {
             await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
             continue;
           }
-          if (isTransientFsError && isRead) {
-            return null;
+          if (isTransientFsError) {
+            return isRead ? null : undefined;
           }
           throw err;
         }

@@ -24,19 +24,22 @@ export const DEFAULT_WORKSPACE_STATUSES: readonly WorkspaceStatusDefinition[] = 
 /** The lane unassigned or stale-assigned workspaces resolve to. */
 export const DEFAULT_WORKSPACE_STATUS_ID = "in-progress";
 
-const MAX_STATUS_LABEL_LENGTH = 32;
-const WORKSPACE_STATUS_GROUP_PREFIX = "user-status:";
+export const MAX_STATUS_LABEL_LENGTH = 32;
 
 export function cloneDefaultWorkspaceStatuses(): WorkspaceStatusDefinition[] {
   return DEFAULT_WORKSPACE_STATUSES.map((status) => ({ ...status }));
+}
+
+export function normalizeStatusLabel(value: string): string {
+  return value.trim().replace(/\s+/g, " ").slice(0, MAX_STATUS_LABEL_LENGTH);
 }
 
 function sanitizeStatusLabel(value: unknown, fallback: string): string {
   if (typeof value !== "string") {
     return fallback;
   }
-  const trimmed = value.trim().replace(/\s+/g, " ");
-  return trimmed ? trimmed.slice(0, MAX_STATUS_LABEL_LENGTH) : fallback;
+  const normalized = normalizeStatusLabel(value);
+  return normalized || fallback;
 }
 
 function slugStatusLabel(label: string): string {
@@ -169,23 +172,4 @@ export function resolveStatusRemovalReassignment(input: {
   const index = input.statuses.findIndex((status) => status.id === input.removedStatusId);
   const neighbor = remaining[Math.min(index < 0 ? 0 : index, remaining.length - 1)];
   return { reassignTo: neighbor ? neighbor.id : getDefaultWorkspaceStatusId(input.statuses) };
-}
-
-export function getWorkspaceStatusGroupKey(statusId: string): string {
-  return `${WORKSPACE_STATUS_GROUP_PREFIX}${encodeURIComponent(statusId)}`;
-}
-
-export function getWorkspaceStatusFromGroupKey(
-  groupKey: string,
-  statuses: readonly WorkspaceStatusDefinition[],
-): string | null {
-  if (!groupKey.startsWith(WORKSPACE_STATUS_GROUP_PREFIX)) {
-    return null;
-  }
-  try {
-    const status = decodeURIComponent(groupKey.slice(WORKSPACE_STATUS_GROUP_PREFIX.length));
-    return isWorkspaceStatusId(status, statuses) ? status : null;
-  } catch {
-    return null;
-  }
 }

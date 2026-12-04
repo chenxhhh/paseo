@@ -23,6 +23,7 @@ import { deriveProjectKey } from "../../project-key.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
+import { worktreeSourceOverlapsCallerCwd } from "../../workspace-source.js";
 
 export interface ResolveOrCreateWorkspaceIdInput {
   createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
@@ -331,6 +332,7 @@ export function createWorkspaceProvisioningService(deps: {
     const project = await resolveSourceProjectForWorktree({
       sourceCwd,
       projectId: input.projectId,
+      callerWorkspaceId: input.callerWorkspaceId,
       repoRoot,
     });
     const timestamp = new Date().toISOString();
@@ -369,10 +371,25 @@ export function createWorkspaceProvisioningService(deps: {
   async function resolveSourceProjectForWorktree(input: {
     sourceCwd: string;
     projectId?: string;
+    callerWorkspaceId?: string;
     repoRoot: string;
   }): Promise<PersistedProjectRecord> {
     if (input.projectId) {
       return refreshProjectKind(await requireActiveProject(input.projectId));
+    }
+
+    if (input.callerWorkspaceId) {
+      const callerWorkspace = await workspaceRegistry.get(input.callerWorkspaceId);
+      if (
+        callerWorkspace &&
+        !callerWorkspace.archivedAt &&
+        worktreeSourceOverlapsCallerCwd(input.sourceCwd, callerWorkspace.cwd)
+      ) {
+        const callerProject = await projectRegistry.get(callerWorkspace.projectId);
+        if (callerProject && !callerProject.archivedAt) {
+          return refreshProjectKind(callerProject);
+        }
+      }
     }
 
     const workspaces = await workspaceRegistry.listActive();
@@ -385,7 +402,7 @@ export function createWorkspaceProvisioningService(deps: {
       );
     if (sourceWorkspace) {
       const project = await projectRegistry.get(sourceWorkspace.projectId);
-      if (project) return refreshProjectKind(project);
+      if (project && !project.archivedAt) return refreshProjectKind(project);
       // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
       // Orphaned legacy workspace FKs fall through to exact-root allocation.
     }

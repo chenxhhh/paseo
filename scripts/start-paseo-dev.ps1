@@ -72,15 +72,16 @@ function Test-PaseoRepoProcess([int]$ProcessId) {
     if (-not $commandLine) {
         return $false
     }
-    return $commandLine.Contains($PaseoRoot)
+    return $commandLine.IndexOf($PaseoRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
 function Stop-PaseoRepoDevProcesses {
     $targets = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.CommandLine -and $_.CommandLine.Contains($PaseoRoot) -and (
-            $_.CommandLine.Contains("supervisor-entrypoint.js") -or
-            $_.CommandLine.Contains("\packages\desktop") -or
-            $_.CommandLine.Contains("expo start") -or
+        $_.CommandLine -and
+        $_.CommandLine.IndexOf($PaseoRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and (
+            $_.CommandLine.IndexOf("supervisor-entrypoint.js", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.CommandLine.IndexOf("\packages\desktop", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.CommandLine.IndexOf("expo start", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
             $_.Name -eq "electron.exe"
         )
     }
@@ -207,15 +208,15 @@ try {
     # NOTE: protocol's dist is a flat set of submodules (messages, git-remote,
     # binary-frames/...), it has NO root index.d.ts. Use a stable real file as
     # the probe for each package to avoid false "missing" -> needless rebuild.
-    $internalProbes = @(
-        @{ pkg = "packages\protocol";  probe = "dist\messages.d.ts" },
-        @{ pkg = "packages\client";    probe = "dist\index.d.ts" },
-        @{ pkg = "packages\highlight"; probe = "dist\index.d.ts" },
-        @{ pkg = "packages\plugin";    probe = "dist\index.d.ts" },
-        @{ pkg = "packages\relay";     probe = "dist\index.d.ts" }
+    $internalPackages = @(
+        @{ pkg = "packages\protocol";  probe = "dist\messages.d.ts"; build = "build:protocol" },
+        @{ pkg = "packages\client";    probe = "dist\index.d.ts";    build = "build:client" },
+        @{ pkg = "packages\highlight"; probe = "dist\index.d.ts";    build = "build:highlight" },
+        @{ pkg = "packages\plugin";    probe = "dist\index.d.ts";    build = "build:plugin" },
+        @{ pkg = "packages\relay";     probe = "dist\index.d.ts";    build = "build:relay" }
     )
     $missingInternal = @()
-    foreach ($item in $internalProbes) {
+    foreach ($item in $internalPackages) {
         $probe = Join-Path $PaseoRoot (Join-Path $item.pkg $item.probe)
         if (-not (Test-Path $probe)) {
             $missingInternal += $item.pkg
@@ -240,18 +241,11 @@ try {
     #     declarations. Rebuild any internal package whose src is newer than its
     #     dist probe. Order matters: client depends on protocol, so protocol
     #     rebuilds first.
-    $internalBuilds = @(
-        @{ pkg = "packages\protocol";  probe = "dist\messages.d.ts"; build = "build:protocol" },
-        @{ pkg = "packages\client";    probe = "dist\index.d.ts";    build = "build:client" },
-        @{ pkg = "packages\highlight"; probe = "dist\index.d.ts";    build = "build:highlight" },
-        @{ pkg = "packages\plugin";    probe = "dist\index.d.ts";    build = "build:plugin" },
-        @{ pkg = "packages\relay";     probe = "dist\index.d.ts";    build = "build:relay" }
-    )
-    foreach ($item in $internalBuilds) {
+    foreach ($item in $internalPackages) {
         $probe = Join-Path $PaseoRoot (Join-Path $item.pkg $item.probe)
         $srcRoot = Join-Path $PaseoRoot (Join-Path $item.pkg "src")
         if (-not (Test-Path $probe) -or -not (Test-Path $srcRoot)) {
-            continue # missing dist handled by the check above
+            continue
         }
         $probeTime = (Get-Item $probe).LastWriteTime
         $newestSrc = Get-NewestSourceWriteTime $srcRoot
@@ -263,11 +257,6 @@ try {
                 exit 1
             }
         }
-    }
-
-    # (d) auto-patch agy-acp-bridge if present
-    if (Test-Path (Join-Path $PaseoRoot "scripts\patch-agy-acp-bridge.mjs")) {
-        node (Join-Path $PaseoRoot "scripts\patch-agy-acp-bridge.mjs")
     }
 } finally {
     Pop-Location
@@ -301,7 +290,7 @@ if ($staleReason) {
 # connect to ITS daemon. If a previous source daemon is still running, Electron
 # reuses it and never loads the dist we just rebuilt.
 Write-Host "[3/4] Checking port 6767..." -ForegroundColor Yellow
-$portOwner = Get-NetTCPConnection -LocalPort 6767 -State Listen -ErrorAction SilentlyContinue
+$portOwner = Get-NetTCPConnection -LocalPort 6767 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($portOwner) {
     $ownerPid = $portOwner.OwningProcess
     $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
@@ -329,7 +318,7 @@ if ($portOwner) {
     }
 
     Start-Sleep -Seconds 2
-    $still = Get-NetTCPConnection -LocalPort 6767 -State Listen -ErrorAction SilentlyContinue
+    $still = Get-NetTCPConnection -LocalPort 6767 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($still -and ($isPackagedPaseo -or ($isSourceDaemon -and $daemonOlderThanDist))) {
         Write-Host "ERROR: port 6767 is still in use after stopping the previous daemon. Aborting." -ForegroundColor Red
         exit 1

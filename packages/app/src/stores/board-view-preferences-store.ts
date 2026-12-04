@@ -21,7 +21,6 @@ interface BoardViewPreferencesState {
   collapsedProjectKeys: Set<string>;
   setViewMode: (viewMode: BoardViewMode) => void;
   toggleProjectCollapsed: (projectKey: string) => void;
-  setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
   expandAll: () => void;
 }
 
@@ -46,16 +45,6 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
   return next;
 }
 
-function setKey(keys: Set<string>, key: string, collapsed: boolean): Set<string> {
-  const next = new Set(keys);
-  if (collapsed) {
-    next.add(key);
-  } else {
-    next.delete(key);
-  }
-  return next;
-}
-
 export const useBoardViewPreferencesStore = create<BoardViewPreferencesState>()(
   persist<BoardViewPreferencesState, [], [], PersistedBoardViewPreferences>(
     (set) => ({
@@ -65,10 +54,6 @@ export const useBoardViewPreferencesStore = create<BoardViewPreferencesState>()(
       toggleProjectCollapsed: (projectKey) =>
         set((state) => ({
           collapsedProjectKeys: toggleKey(state.collapsedProjectKeys, projectKey),
-        })),
-      setProjectCollapsed: (projectKey, collapsed) =>
-        set((state) => ({
-          collapsedProjectKeys: setKey(state.collapsedProjectKeys, projectKey, collapsed),
         })),
       expandAll: () => set({ collapsedProjectKeys: new Set() }),
     }),

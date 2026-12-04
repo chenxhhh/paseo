@@ -18,10 +18,13 @@ import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
+  MAX_QUICK_COMMANDS,
   MAX_QUICK_COMMAND_LABEL_LENGTH,
   MAX_QUICK_COMMAND_PROMPT_LENGTH,
+  canAddQuickCommand,
   createQuickCommandId,
   quickCommandPromptPreview,
+  sliceByCodePoints,
   type QuickCommand,
   type QuickCommandScope,
 } from "./model";
@@ -42,6 +45,8 @@ interface QuickCommandsManageSheetProps {
   projectName: string | null;
   /** Commands visible in this composer (its project's plus the global ones). */
   commands: readonly QuickCommand[];
+  /** All stored commands (including other/orphaned projects) when managing cap & cleanup. */
+  allCommands?: readonly QuickCommand[];
   onUpsert: (command: QuickCommand) => void;
   onRemove: (id: string) => void;
 }
@@ -61,6 +66,7 @@ export function QuickCommandsManageSheet({
   projectId,
   projectName,
   commands,
+  allCommands = commands,
   onUpsert,
   onRemove,
 }: QuickCommandsManageSheetProps) {
@@ -142,8 +148,12 @@ export function QuickCommandsManageSheet({
 
   const handleSave = useCallback(() => {
     if (editor === null) return;
-    const label = editor.label.trim().slice(0, MAX_QUICK_COMMAND_LABEL_LENGTH);
-    const prompt = editor.prompt.trim().slice(0, MAX_QUICK_COMMAND_PROMPT_LENGTH);
+    if (editor.mode === "new" && !canAddQuickCommand(allCommands)) {
+      setError(t("composer.quickCommands.limitReached", { max: MAX_QUICK_COMMANDS }));
+      return;
+    }
+    const label = sliceByCodePoints(editor.label.trim(), MAX_QUICK_COMMAND_LABEL_LENGTH);
+    const prompt = sliceByCodePoints(editor.prompt.trim(), MAX_QUICK_COMMAND_PROMPT_LENGTH);
     if (label.length === 0) {
       setError(t("composer.quickCommands.labelRequired"));
       return;
@@ -153,7 +163,9 @@ export function QuickCommandsManageSheet({
       return;
     }
     const scope: QuickCommandScope =
-      editor.scope.type === "project" && projectId === null ? { type: "global" } : editor.scope;
+      editor.mode === "new" && editor.scope.type === "project" && projectId === null
+        ? { type: "global" }
+        : editor.scope;
     onUpsert({
       id: editor.mode === "edit" && editor.id !== null ? editor.id : createQuickCommandId(),
       label,
@@ -162,12 +174,12 @@ export function QuickCommandsManageSheet({
     });
     setEditor(null);
     setError(null);
-  }, [editor, onUpsert, projectId, t]);
+  }, [allCommands, editor, onUpsert, projectId, t]);
 
   const handleDelete = useCallback(() => {
     if (editor?.mode !== "edit" || editor.id === null) return;
     const id = editor.id;
-    const label = commands.find((command) => command.id === id)?.label ?? "";
+    const label = allCommands.find((command) => command.id === id)?.label ?? "";
     void (async () => {
       const confirmed = await confirmDialog({
         title: t("composer.quickCommands.deleteTitle"),
@@ -180,7 +192,7 @@ export function QuickCommandsManageSheet({
       setEditor(null);
       setError(null);
     })();
-  }, [commands, editor, onRemove, t]);
+  }, [allCommands, editor, onRemove, t]);
 
   const scopeValue = editor?.scope.type === "project" ? "project" : "global";
 
@@ -234,7 +246,7 @@ export function QuickCommandsManageSheet({
     >
       {editor === null ? (
         <View style={settingsStyles.card} testID="quick-commands-list">
-          {commands.length === 0 ? (
+          {allCommands.length === 0 ? (
             <View style={styles.emptyState}>
               <View style={styles.iconChip}>
                 <ThemedZap size={15} uniProps={iconForegroundMutedMapping} />
@@ -242,10 +254,11 @@ export function QuickCommandsManageSheet({
               <Text style={styles.emptyText}>{t("composer.quickCommands.emptyManage")}</Text>
             </View>
           ) : (
-            commands.map((command, index) => (
+            allCommands.map((command, index) => (
               <CommandRow
                 key={command.id}
                 command={command}
+                currentProjectId={projectId}
                 projectName={projectName}
                 withBorder={index > 0}
                 onPress={openEdit}
@@ -278,7 +291,8 @@ export function QuickCommandsManageSheet({
               testID="quick-commands-prompt-input"
             />
           </SettingsSection>
-          {projectId !== null ? (
+          {projectId !== null &&
+          (editor.scope.type === "global" || editor.scope.projectId === projectId) ? (
             <SettingsSection title={t("composer.quickCommands.scopeLabel")}>
               <SegmentedControl
                 options={[
@@ -290,7 +304,11 @@ export function QuickCommandsManageSheet({
                 testID="quick-commands-scope"
               />
               <View style={styles.scopePreviewRow}>
-                <ScopeBadge scope={editor.scope} projectName={projectName} />
+                <ScopeBadge
+                  scope={editor.scope}
+                  currentProjectId={projectId}
+                  projectName={projectName}
+                />
                 <Text style={styles.scopeHint}>{scopeHintText}</Text>
               </View>
             </SettingsSection>
@@ -324,9 +342,11 @@ function resolveScopeHint(scopeValue: string, projectName: string | null, t: TFu
 
 function ScopeBadge({
   scope,
+  currentProjectId,
   projectName,
 }: {
   scope: QuickCommandScope;
+  currentProjectId: string | null;
   projectName: string | null;
 }) {
   const { t } = useTranslation();
@@ -340,9 +360,14 @@ function ScopeBadge({
       ),
     [isGlobal],
   );
-  const label = isGlobal
-    ? t("composer.quickCommands.sectionGlobal")
-    : (projectName ?? t("composer.quickCommands.sectionProject"));
+  let label: string;
+  if (isGlobal) {
+    label = t("composer.quickCommands.sectionGlobal");
+  } else if (scope.projectId === currentProjectId) {
+    label = projectName ?? t("composer.quickCommands.sectionProject");
+  } else {
+    label = scope.projectId;
+  }
   return (
     <View style={styles.scopeBadge}>
       {leadingIcon}
@@ -355,11 +380,13 @@ function ScopeBadge({
 
 function CommandRow({
   command,
+  currentProjectId,
   projectName,
   withBorder,
   onPress,
 }: {
   command: QuickCommand;
+  currentProjectId: string | null;
   projectName: string | null;
   withBorder: boolean;
   onPress: (command: QuickCommand) => void;
@@ -393,7 +420,11 @@ function CommandRow({
           {quickCommandPromptPreview(command.prompt)}
         </Text>
       </View>
-      <ScopeBadge scope={command.scope} projectName={projectName} />
+      <ScopeBadge
+        scope={command.scope}
+        currentProjectId={currentProjectId}
+        projectName={projectName}
+      />
     </PressHighlight>
   );
 }

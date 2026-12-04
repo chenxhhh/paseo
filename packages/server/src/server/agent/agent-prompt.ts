@@ -54,16 +54,23 @@ export interface StartAgentRunOptions {
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
   switchReservationToken?: string;
+  /** @internal Marks auto-continue dispatches so `streamAgent` does not clear recovery state. */
+  isTurnRecovery?: boolean;
 }
 
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
   uploadedImages: readonly UploadedImage[] | undefined,
+  isTurnRecovery?: boolean,
 ): AgentPromptSubmissionOptions | undefined {
-  if (!uploadedImages || uploadedImages.length === 0) {
+  if ((!uploadedImages || uploadedImages.length === 0) && !isTurnRecovery) {
     return runOptions;
   }
-  return { ...runOptions, uploadedImages };
+  return {
+    ...runOptions,
+    ...(uploadedImages && uploadedImages.length > 0 ? { uploadedImages } : {}),
+    ...(isTurnRecovery ? { isTurnRecovery } : {}),
+  };
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
@@ -127,7 +134,11 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const submissionOptions = toSubmissionOptions(options?.runOptions, options?.uploadedImages);
+  const submissionOptions = toSubmissionOptions(
+    options?.runOptions,
+    options?.uploadedImages,
+    options?.isTurnRecovery,
+  );
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
     ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)

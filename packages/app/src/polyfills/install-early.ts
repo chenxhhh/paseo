@@ -11,6 +11,8 @@ import { configureZodJit } from "./zod-jit";
 configureZodJit();
 polyfillCrypto();
 polyfillNavigator();
-polyfillPerformanceMeasureGuard();
+if (typeof __DEV__ !== "undefined" && __DEV__) {
+  polyfillPerformanceMeasureGuard();
+}
 // Polyfill screen.orientation for WebKitGTK desktop runtimes that lack the API.
 polyfillScreenOrientation();

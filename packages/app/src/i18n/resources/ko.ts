@@ -261,6 +261,7 @@ export const ko: TranslationResources = {
       scopeGlobalHint: "모든 프로젝트에서 사용할 수 있습니다",
       labelRequired: "라벨을 입력하세요",
       promptRequired: "프롬프트를 입력하세요",
+      limitReached: "빠른 명령어는 최대 {{max}}개까지 추가할 수 있습니다",
     },
     github: {
       searching: "검색 중...",
@@ -1316,6 +1317,7 @@ export const ko: TranslationResources = {
       addTitle: "새 열",
       namePlaceholder: "열 이름",
       renameTitle: "열 이름 바꾸기",
+      duplicateName: "같은 이름의 열이 이미 있습니다",
       moveLeft: "왼쪽으로 이동",
       moveRight: "오른쪽으로 이동",
       remove: "열 삭제",

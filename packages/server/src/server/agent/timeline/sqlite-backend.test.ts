@@ -501,4 +501,43 @@ describe("SQLite timeline reads", () => {
     await timeline.close();
     database.close();
   });
+
+  it("folds interleaved turns sharing a tool callId per turnId and scopes retirements by turnId", async () => {
+    const database = openTestTimelineDatabase();
+    const backend = new SqliteTimelineBackend(database);
+    const timeline = new AgentTimeline(backend);
+    await timeline.create(scope, { epoch: "e" });
+
+    await timeline.append(scope, [
+      entry(tool("call_1", "running", "a1"), { turnId: "turn-a" }),
+      entry(tool("call_1", "completed", "b1"), { turnId: "turn-b" }),
+      entry(tool("call_1", "completed", "a2"), { turnId: "turn-a" }),
+    ]);
+
+    const rows = await timeline.readRows(scope);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      turnId: "turn-a",
+      item: { status: "completed", detail: { label: "a2" } },
+    });
+    expect(rows[1]).toMatchObject({
+      turnId: "turn-b",
+      item: { status: "completed", detail: { label: "b1" } },
+    });
+
+    backend.retire(scope, { retireFromSeq: rows[1]!.seqStart, selectChildren: () => [] });
+
+    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-b" }))).toBe(
+      true,
+    );
+    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-a" }))).toBe(
+      false,
+    );
+    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-c" }))).toBe(
+      false,
+    );
+
+    await timeline.close();
+    database.close();
+  });
 });

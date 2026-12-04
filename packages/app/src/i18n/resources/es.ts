@@ -263,6 +263,7 @@ export const es: TranslationResources = {
       scopeGlobalHint: "Disponible en todos los proyectos",
       labelRequired: "La etiqueta es obligatoria",
       promptRequired: "El prompt es obligatorio",
+      limitReached: "Se alcanzó el máximo de {{max}} comandos rápidos",
     },
     github: {
       searching: "Búsqueda...",
@@ -1343,6 +1344,7 @@ export const es: TranslationResources = {
       addTitle: "Nueva columna",
       namePlaceholder: "Nombre de la columna",
       renameTitle: "Renombrar columna",
+      duplicateName: "Ya existe una columna con este nombre",
       moveLeft: "Mover a la izquierda",
       moveRight: "Mover a la derecha",
       remove: "Eliminar columna",

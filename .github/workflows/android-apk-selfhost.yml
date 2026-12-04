@@ -154,6 +154,7 @@ jobs:
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "Paseo $RELEASE_TAG" \
               --notes "Self-hosted Android APK built from ${GITHUB_SHA} by the Android APK Selfhost workflow." \
               "${prerelease_args[@]}"

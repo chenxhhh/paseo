@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { partitionProjectColumns, type BoardColumn } from "./board-canvas.shared";
+import { afterEach, describe, expect, it } from "vitest";
+import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { useWorkspaceStatusStore } from "@/stores/workspace-status-store";
+import { cloneDefaultWorkspaceStatuses } from "@/utils/workspace-statuses";
+import {
+  partitionProjectColumns,
+  selectWorkspacesToReassignOnStatusRetirement,
+  stripBoardDraggableDomAttributes,
+  validateWorkspaceStatusLabel,
+  type BoardColumn,
+} from "./board-canvas.shared";
 
 function column(key: string, collapsed: boolean): BoardColumn {
   return {
@@ -48,5 +57,91 @@ describe("partitionProjectColumns", () => {
 
   it("returns empty halves for no columns", () => {
     expect(partitionProjectColumns([])).toEqual({ openColumns: [], collapsedColumns: [] });
+  });
+});
+
+describe("selectWorkspacesToReassignOnStatusRetirement", () => {
+  const entry = (workspaceKey: string, userStatus: string | null, serverId = "srv-1") =>
+    ({
+      workspaceKey,
+      workspaceId: workspaceKey,
+      serverId,
+      userStatus,
+    }) as SidebarWorkspaceEntry;
+
+  it("migrates unset workspaces when retiring the default lane and skips unassignable hosts", () => {
+    const statusesBeforeRemoval = cloneDefaultWorkspaceStatuses();
+    const result = selectWorkspacesToReassignOnStatusRetirement({
+      workspaces: [
+        entry("ws-default-null", null, "srv-supported"),
+        entry("ws-explicit", "in-progress", "srv-supported"),
+        entry("ws-todo", "todo", "srv-supported"),
+        entry("ws-old-host", "in-progress", "srv-legacy"),
+      ],
+      retiredStatusId: "in-progress",
+      statusesBeforeRemoval,
+      canAssign: (ws) => ws.serverId === "srv-supported",
+    });
+
+    expect(result.map((ws) => ws.workspaceKey)).toEqual(["ws-default-null", "ws-explicit"]);
+  });
+});
+
+describe("validateWorkspaceStatusLabel", () => {
+  it("rejects case-insensitive duplicate labels while allowing the edited column own label", () => {
+    const statuses = cloneDefaultWorkspaceStatuses();
+    expect(
+      validateWorkspaceStatusLabel({
+        value: "  in   PROGRESS ",
+        statuses,
+        duplicateError: "Duplicate column name",
+      }),
+    ).toBe("Duplicate column name");
+    expect(
+      validateWorkspaceStatusLabel({
+        value: "in progress",
+        statuses,
+        excludeId: "in-progress",
+        duplicateError: "Duplicate column name",
+      }),
+    ).toBeNull();
+    expect(
+      validateWorkspaceStatusLabel({
+        value: "Blocked",
+        statuses,
+        duplicateError: "Duplicate column name",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("stripBoardDraggableDomAttributes", () => {
+  it("removes interactive button attributes so BoardCard is never nested in a button", () => {
+    const cleaned = stripBoardDraggableDomAttributes({
+      role: "button",
+      tabIndex: 0,
+      "aria-roledescription": "sortable",
+      "aria-describedby": "dnd-desc-1",
+      "aria-disabled": false,
+    });
+    expect(cleaned).toEqual({
+      "aria-describedby": "dnd-desc-1",
+      "aria-disabled": false,
+    });
+  });
+});
+
+describe("useWorkspaceStatusStore.addStatus", () => {
+  afterEach(() => {
+    useWorkspaceStatusStore.setState({ statuses: cloneDefaultWorkspaceStatuses() });
+  });
+
+  it("returns the normalized status definition", () => {
+    const created = useWorkspaceStatusStore.getState().addStatus("  QA   Check  ");
+    expect(created).toEqual({
+      id: "qa-check",
+      label: "QA Check",
+      color: "sky",
+    });
   });
 });

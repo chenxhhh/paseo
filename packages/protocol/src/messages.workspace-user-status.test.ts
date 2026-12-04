@@ -94,4 +94,15 @@ describe("workspace user-status wire schemas", () => {
         : "missing workspace",
     ).toBeUndefined();
   });
+
+  test("rejects overly long userStatus identifiers", () => {
+    expect(() =>
+      SessionInboundMessageSchema.parse({
+        type: "workspace.user-status.set.request",
+        workspaceId: "workspace-1",
+        userStatus: "x".repeat(129),
+        requestId: "req-long",
+      }),
+    ).toThrow();
+  });
 });

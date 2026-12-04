@@ -87,7 +87,9 @@ import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   useSessionStore,
+  type WorkspaceDescriptor,
 } from "@/stores/session-store";
+import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
@@ -324,6 +326,13 @@ const EMPTY_AGENT_STATE = {
   sessionMetrics: EMPTY_METRICS,
   model: null,
 };
+
+function selectQuickCommandWorkspaceMeta(w: WorkspaceDescriptor) {
+  return {
+    projectId: w.projectId ?? null,
+    projectName: w.projectCustomName ?? w.projectDisplayName ?? null,
+  };
+}
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
   return (state: ReturnType<typeof useSessionStore.getState>) => {
@@ -1373,12 +1382,13 @@ function ComposerContentImpl({
 
   // Quick commands bind to the workspace's project; composers without a
   // workspace (drafts) offer the global commands only.
-  const quickCommandWorkspace = useSessionStore((state) =>
-    workspaceId ? (state.sessions[serverId]?.workspaces?.get(workspaceId) ?? null) : null,
+  const quickCommandWorkspace = useWorkspaceFields(
+    serverId,
+    workspaceId ?? null,
+    selectQuickCommandWorkspaceMeta,
   );
   const quickCommandProjectId = quickCommandWorkspace?.projectId ?? null;
-  const quickCommandProjectName =
-    quickCommandWorkspace?.projectCustomName ?? quickCommandWorkspace?.projectDisplayName ?? null;
+  const quickCommandProjectName = quickCommandWorkspace?.projectName ?? null;
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
@@ -1488,20 +1498,6 @@ function ComposerContentImpl({
     [onChangeText],
   );
 
-  const insertQuickCommandPrompt = useCallback(
-    (prompt: string) => {
-      const snapshot = messageInputRef.current?.getInputSnapshot();
-      const text = snapshot?.text ?? textSource.getSnapshot();
-      const cursorIndex = snapshot
-        ? Math.min(snapshot.selection.start, text.length)
-        : Math.min(cursor.getState(), text.length);
-      const insertion = buildQuickCommandInsertion({ text, prompt, cursorIndex });
-      replaceUserInput(insertion.text, insertion.selection);
-      messageInputRef.current?.focus();
-    },
-    [cursor, replaceUserInput, textSource],
-  );
-
   const insertUserInput = useCallback(
     (text: string) => {
       const input = messageInputRef.current;
@@ -1560,6 +1556,19 @@ function ComposerContentImpl({
       return request;
     },
     [dismissOverlays],
+  );
+  const insertQuickCommandPrompt = useCallback(
+    (prompt: string) => {
+      const snapshot = messageInputRef.current?.getInputSnapshot();
+      const text = snapshot?.text ?? textSource.getSnapshot();
+      const cursorIndex = snapshot
+        ? Math.min(snapshot.selection.start, text.length)
+        : Math.min(cursor.getState(), text.length);
+      const insertion = buildQuickCommandInsertion({ text, prompt, cursorIndex });
+      replaceUserInput(insertion.text, insertion.selection);
+      void takeInputFocus({ selection: insertion.selection }).catch(() => {});
+    },
+    [cursor, replaceUserInput, takeInputFocus, textSource],
   );
   const isComposerLockedRef = useRef(isComposerLocked);
   isComposerLockedRef.current = isComposerLocked;
@@ -2054,7 +2063,7 @@ function ComposerContentImpl({
     async (files: SelectedFile[]) => {
       if (files.length === 0) return;
       if (!client) {
-        toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+        toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
         return;
       }
 
@@ -2084,7 +2093,7 @@ function ComposerContentImpl({
 
   const handlePickFile = useCallback(async () => {
     if (!client) {
-      toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+      toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
       return;
     }
     try {
@@ -2105,7 +2114,7 @@ function ComposerContentImpl({
         const files = droppedItemsToSelectedFiles(items);
         if (files.length === 0) return;
         if (!client || !isConnected) {
-          toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+          toastErrorRef.current(t("common.errors.daemonClientDisconnected"));
           return;
         }
         focusInput();

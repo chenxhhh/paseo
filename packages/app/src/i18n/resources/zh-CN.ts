@@ -260,6 +260,7 @@ export const zhCN: TranslationResources = {
       scopeGlobalHint: "在所有项目中可用",
       labelRequired: "请填写名称",
       promptRequired: "请填写提示词",
+      limitReached: "最多可创建 {{max}} 个快捷指令",
     },
     github: {
       searching: "正在搜索...",
@@ -1300,6 +1301,7 @@ export const zhCN: TranslationResources = {
       addTitle: "新建列",
       namePlaceholder: "列名称",
       renameTitle: "重命名列",
+      duplicateName: "已存在同名列",
       moveLeft: "左移",
       moveRight: "右移",
       remove: "删除列",

@@ -40,8 +40,12 @@ export interface ClassifyTurnEndingInput {
   error?: string;
   /** Last timeline item recorded for the agent when the turn settled. */
   lastTimelineItem: AgentTimelineItem | null;
-  /** Whether the agent's timeline contains any tool activity at all. */
-  hadToolActivity: boolean;
+  /**
+   * Whether the turn recorded any non-system model output. When false on a failed
+   * turn, a prior turn's `assistant_message` at the tail of the timeline does not
+   * count as a delivered answer for the failed turn.
+   */
+  turnProducedModelOutput?: boolean;
 }
 
 const RATE_LIMIT_PHRASE_PATTERN = /too many requests|rate\s*limit/i;
@@ -145,6 +149,7 @@ function endedWithDeliveredAnswer(lastTimelineItem: AgentTimelineItem | null): b
     return false;
   }
   return (
+    !lastTimelineItem.text.startsWith(RECOVERY_NOTICE_PREFIX) &&
     !isSystemErrorEnvelope(lastTimelineItem.text) &&
     !matchAssistantErrorMessageText(lastTimelineItem.text)
   );
@@ -183,7 +188,6 @@ export function isSyntheticDaemonMessageItem(
 
 function classifyCompletedToolCallEnding(
   item: Extract<AgentTimelineItem, { type: "tool_call" }>,
-  hadToolActivity: boolean | undefined,
 ): TurnRecoveryDecision {
   if (isSyntheticDaemonMessageItem(item)) {
     return { retryable: false };
@@ -195,27 +199,23 @@ function classifyCompletedToolCallEnding(
       detail: `tool ${item.name} did not complete`,
     };
   }
-  // A completed tool call as the very last item: only suspicious when the
-  // session is agentic (the model normally closes such turns with a message).
-  if (hadToolActivity) {
-    return {
-      retryable: true,
-      reason: "abnormal_end",
-      detail: `turn ended right after tool ${item.name}`,
-    };
-  }
-  return { retryable: false };
+  // Completed tool call as the final item: model normally closes with prose.
+  return {
+    retryable: true,
+    reason: "abnormal_end",
+    detail: `turn ended right after tool ${item.name}`,
+  };
 }
 
 export function classifyTurnEnding(input: ClassifyTurnEndingInput): TurnRecoveryDecision {
-  const { outcome, error, lastTimelineItem, hadToolActivity } = input;
+  const { outcome, error, lastTimelineItem, turnProducedModelOutput = true } = input;
 
   if (outcome === "canceled") {
     return { retryable: false };
   }
 
   if (outcome === "failed") {
-    if (endedWithDeliveredAnswer(lastTimelineItem)) {
+    if (turnProducedModelOutput && endedWithDeliveredAnswer(lastTimelineItem)) {
       return { retryable: false };
     }
     const match = matchRetryableErrorText(error ?? "");
@@ -227,6 +227,9 @@ export function classifyTurnEnding(input: ClassifyTurnEndingInput): TurnRecovery
 
   // completed
   if (lastTimelineItem?.type === "assistant_message") {
+    if (lastTimelineItem.text.startsWith(RECOVERY_NOTICE_PREFIX)) {
+      return { retryable: true, reason: "abnormal_end", detail: lastTimelineItem.text };
+    }
     // Some CLIs surface transient API errors as the final assistant message
     // instead of failing the turn. Treat those as retryable too.
     const match = matchAssistantErrorMessageText(lastTimelineItem.text);
@@ -242,7 +245,7 @@ export function classifyTurnEnding(input: ClassifyTurnEndingInput): TurnRecovery
     return { retryable: false };
   }
   if (lastTimelineItem?.type === "tool_call") {
-    return classifyCompletedToolCallEnding(lastTimelineItem, hadToolActivity);
+    return classifyCompletedToolCallEnding(lastTimelineItem);
   }
   // reasoning / todo / null / an unfinished (loading) compaction → the model
   // never got to speak after its last action. Retry.

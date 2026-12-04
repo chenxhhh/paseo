@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
@@ -14,6 +13,7 @@ import {
   foldTimelineRow,
   mergeAssistantEntries,
   selectProjectedEntriesAfter,
+  timelineProjectionIdentityKey,
   type ProjectedTimelinePageOptions,
   type ProjectedTimelinePageSelection,
   type ProjectedTimelineRow,
@@ -246,9 +246,14 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       if (entry.turnId !== undefined && hasRetiredKey(sql, id, "turn", entry.turnId)) return true;
-      const identity = timelineItemIdentity(entry.item);
+      const identity = timelineProjectionIdentityKey(entry);
       if (identity === null || findIdentityRow(sql, id, identity)) return false;
-      return hasRetiredKey(sql, id, "identity", identity);
+      if (hasRetiredKey(sql, id, "identity", identity)) return true;
+      return (
+        entry.turnId === undefined &&
+        entry.item.type === "tool_call" &&
+        hasRetiredKey(sql, id, "identity_unscoped", entry.item.callId)
+      );
     });
   }
 
@@ -338,7 +343,11 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       );
       for (const row of retiredRows) {
         if (row.item.type === "tool_call") {
-          addRetiredKey(sql, record.id, "identity", row.item.callId);
+          const retiredIdentity = timelineProjectionIdentityKey(row);
+          if (retiredIdentity !== null) {
+            addRetiredKey(sql, record.id, "identity", retiredIdentity);
+          }
+          addRetiredKey(sql, record.id, "identity_unscoped", row.item.callId);
         }
         if (
           row.turnId !== undefined &&
@@ -634,7 +643,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
   )!.id;
   const liveIdentityAt = new Map<string, number>();
   for (const row of rows) {
-    const identity = timelineItemIdentity(row.item);
+    const identity = timelineProjectionIdentityKey(row);
     if (identity !== null) {
       if (row.item.type === "tool_call" && row.seqStart <= activeSegmentStartSeq) continue;
       liveIdentityAt.set(identity, row.seqStart);
@@ -642,7 +651,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
   }
   const ranges: (TimelineSeqRange & { rowSeqStart: number })[] = [];
   for (const row of rows) {
-    const identity = timelineItemIdentity(row.item);
+    const identity = timelineProjectionIdentityKey(row);
     insertRow(sql, record.id, row, {
       spanStart: record.active_max_seq_end < row.seqStart,
       identityLive: identity !== null && liveIdentityAt.get(identity) === row.seqStart,
@@ -661,7 +670,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
 
 /** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */
 function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow): void {
-  const identity = timelineItemIdentity(row.item);
+  const identity = timelineProjectionIdentityKey(row);
   const identityRecord = identity === null ? undefined : findIdentityRow(sql, record.id, identity);
   if (identityRecord) {
     const fold = foldTimelineRow({
@@ -839,7 +848,7 @@ function insertRow(
     row.seqStart,
     row.seqEnd,
     flags.spanStart ? 1 : 0,
-    timelineItemIdentity(row.item),
+    timelineProjectionIdentityKey(row),
     flags.identityLive ? 1 : 0,
     row.turnId ?? null,
     isTimelineTurnTrigger(row.item) ? 1 : 0,

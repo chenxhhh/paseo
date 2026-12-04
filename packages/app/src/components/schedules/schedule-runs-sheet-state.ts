@@ -1,5 +1,6 @@
-import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunsQueryResult } from "@/hooks/use-schedule-runs";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 
 /** Drill-down state machine for the run-history sheet. */
 export type ScheduleRunsSheetView = { kind: "list" } | { kind: "detail"; runId: string };
@@ -44,4 +45,33 @@ export function resolveRunSheetBodyState(input: {
     return { kind: "empty" };
   }
   return { kind: "list", runs: result.runs };
+}
+
+export function canRunScheduleNow(schedule: {
+  status: ScheduleSummary["status"];
+  target: { type: ScheduleSummary["target"]["type"] };
+}): boolean {
+  return (
+    schedule.target.type === "new-agent" &&
+    (schedule.status === "active" || schedule.status === "paused")
+  );
+}
+
+export function navigateToScheduleRunAgent(input: {
+  serverId: string;
+  run: Pick<ScheduleRun, "agentId" | "workspaceId">;
+  onClose: () => void;
+  push: (route: string) => void;
+}): void {
+  if (!input.run.agentId) {
+    return;
+  }
+  input.onClose();
+  input.push(
+    buildHostAgentDetailRoute(
+      input.serverId,
+      input.run.agentId,
+      input.run.workspaceId ?? undefined,
+    ),
+  );
 }

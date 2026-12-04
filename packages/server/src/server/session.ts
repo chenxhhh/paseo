@@ -316,6 +316,7 @@ import {
 import { shouldEmitPendingBootstrapUpdate } from "./workspace-bootstrap-dedupe.js";
 import {
   createPaseoWorktree,
+  waitForDeferredPaseoWorktree,
   type CreatePaseoWorktreeInput,
   type CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
@@ -4862,7 +4863,13 @@ export class Session {
     const emitResponse = (accepted: boolean, error: string | null) => {
       this.emit({
         type: "workspace.user-status.set.response",
-        payload: { requestId, workspaceId, accepted, userStatus: nextUserStatus, error },
+        payload: {
+          requestId,
+          workspaceId,
+          accepted,
+          userStatus: accepted ? nextUserStatus : null,
+          error,
+        },
       });
     };
 
@@ -4972,6 +4979,10 @@ export class Session {
 
     const promptText = options?.spokenInput ? wrapSpokenInput(text) : text;
     const prompt = buildAgentPrompt(promptText, images, attachments);
+    const targetAgent = this.agentManager.getAgent(agentId);
+    if (targetAgent) {
+      await waitForDeferredPaseoWorktree(targetAgent.cwd);
+    }
 
     try {
       await sendPromptToAgent({
@@ -5404,6 +5415,7 @@ export class Session {
         workspacePromptTitle,
       });
       const resolvedCwd = resolve(resolvedIntent.config.cwd);
+      await waitForDeferredPaseoWorktree(createdWorktree?.worktree.worktreePath ?? resolvedCwd);
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
         throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
       }

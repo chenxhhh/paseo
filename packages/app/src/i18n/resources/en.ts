@@ -258,6 +258,7 @@ export const en = {
       scopeGlobalHint: "Available in every project",
       labelRequired: "Label is required",
       promptRequired: "Prompt is required",
+      limitReached: "Maximum of {{max}} quick commands reached",
     },
     github: {
       searching: "Searching...",
@@ -1319,6 +1320,7 @@ export const en = {
       addTitle: "New column",
       namePlaceholder: "Column name",
       renameTitle: "Rename column",
+      duplicateName: "A column with this name already exists",
       moveLeft: "Move left",
       moveRight: "Move right",
       remove: "Remove column",

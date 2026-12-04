@@ -422,7 +422,7 @@ export function coalesceTimelineRetirements(
   return coalesced;
 }
 
-function timelineProjectionIdentityKey(
+export function timelineProjectionIdentityKey(
   row: Pick<AgentTimelineRow, "item" | "turnId">,
 ): string | null {
   const identity = timelineItemIdentity(row.item);

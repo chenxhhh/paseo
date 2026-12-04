@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_QUICK_COMMANDS,
   buildQuickCommandInsertion,
+  canAddQuickCommand,
   normalizeQuickCommand,
   normalizeQuickCommands,
   quickCommandMatchesProject,
   quickCommandPromptPreview,
   removeQuickCommand,
+  sliceByCodePoints,
   upsertQuickCommand,
   type QuickCommand,
 } from "./model";
@@ -140,6 +142,29 @@ describe("quickCommandPromptPreview", () => {
 
   it("falls back to an empty string for blank prompts", () => {
     expect(quickCommandPromptPreview(" \n \n ")).toBe("");
+  });
+
+  it("counts Unicode code points rather than UTF-16 units when deciding truncation", () => {
+    const tenEmojis = "🎉".repeat(10);
+    expect(quickCommandPromptPreview(tenEmojis, 10)).toBe(tenEmojis);
+    expect(quickCommandPromptPreview(`${tenEmojis}🎉`, 10)).toBe(`${tenEmojis}…`);
+  });
+});
+
+describe("sliceByCodePoints", () => {
+  it("slices by Unicode code points without splitting surrogate pairs", () => {
+    expect(sliceByCodePoints("🎉a🎉", 2)).toBe("🎉a");
+  });
+});
+
+describe("canAddQuickCommand", () => {
+  it("enforces the global quick command cap", () => {
+    const belowCap = Array.from({ length: MAX_QUICK_COMMANDS - 1 }, (_, index) =>
+      command({ id: `id-${index}` }),
+    );
+    const atCap = [...belowCap, command({ id: `id-${MAX_QUICK_COMMANDS - 1}` })];
+    expect(canAddQuickCommand(belowCap)).toBe(true);
+    expect(canAddQuickCommand(atCap)).toBe(false);
   });
 });
 

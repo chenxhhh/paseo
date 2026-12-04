@@ -58,15 +58,11 @@ export function polyfillPerformanceMeasureGuard(): void {
         }
       }
 
-      try {
-        return originalMeasure(
-          measureName,
-          startOrMeasureOptions as PerformanceMeasureOptions,
-          endMark,
-        );
-      } catch {
-        return undefined as unknown as PerformanceMeasure;
-      }
+      return originalMeasure(
+        measureName,
+        startOrMeasureOptions as PerformanceMeasureOptions,
+        endMark,
+      );
     };
   } catch {
     // Ignore if performance.measure is read-only in this environment.

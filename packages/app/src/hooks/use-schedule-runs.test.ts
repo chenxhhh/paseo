@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
-import { resolveScheduleRunsQueryResult } from "./use-schedule-runs";
+import {
+  normalizeScheduleRuns,
+  resolveScheduleRunsQueryResult,
+  resolveScheduleRunsRefetchInterval,
+} from "./use-schedule-runs";
 
 const RUN: ScheduleRun = {
   id: "run-1",
@@ -124,5 +128,28 @@ describe("resolveScheduleRunsQueryResult", () => {
         error: null,
       }),
     ).toEqual({ status: "loading" });
+  });
+});
+
+describe("resolveScheduleRunsRefetchInterval", () => {
+  it("polls every 5s when any run is still running and stops otherwise", () => {
+    expect(resolveScheduleRunsRefetchInterval(undefined)).toBe(false);
+    expect(resolveScheduleRunsRefetchInterval([RUN])).toBe(false);
+    expect(
+      resolveScheduleRunsRefetchInterval([RUN, { ...RUN, id: "run-running", status: "running" }]),
+    ).toBe(5_000);
+  });
+});
+
+describe("normalizeScheduleRuns", () => {
+  it("reverses ascending runs so newest come first and caps at 200 entries", () => {
+    const ascending = Array.from({ length: 205 }, (_, index) => ({
+      ...RUN,
+      id: `run-${index + 1}`,
+    }));
+    const normalized = normalizeScheduleRuns(ascending);
+    expect(normalized).toHaveLength(200);
+    expect(normalized[0]?.id).toBe("run-205");
+    expect(normalized[199]?.id).toBe("run-6");
   });
 });

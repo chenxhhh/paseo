@@ -264,6 +264,7 @@ export const fr: TranslationResources = {
       scopeGlobalHint: "Disponible dans tous les projets",
       labelRequired: "Le libellé est requis",
       promptRequired: "Le prompt est requis",
+      limitReached: "Limite maximale de {{max}} commandes rapides atteinte",
     },
     github: {
       searching: "Recherche…",
@@ -1336,6 +1337,7 @@ export const fr: TranslationResources = {
       addTitle: "Nouvelle colonne",
       namePlaceholder: "Nom de la colonne",
       renameTitle: "Renommer la colonne",
+      duplicateName: "Une colonne portant ce nom existe déjà",
       moveLeft: "Déplacer à gauche",
       moveRight: "Déplacer à droite",
       remove: "Supprimer la colonne",

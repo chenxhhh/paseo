@@ -1241,7 +1241,7 @@ export const WorkspaceUserStatusSetRequestSchema = z.object({
   workspaceId: z.string(),
   // The status id from the user's status catalog. Null clears the assignment;
   // an id the catalog no longer defines resolves to the default status at read time.
-  userStatus: z.string().nullable(),
+  userStatus: z.string().max(128).nullable(),
   requestId: z.string(),
 });
 
@@ -4321,7 +4321,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         terminalCollection: z.boolean().optional(),
-        // COMPAT(workspaceUserStatus): added in v0.5.x, remove after 2027-08-14.
+        // COMPAT(workspaceUserStatus): added in v0.19.x, remove after 2027-08-14.
         workspaceUserStatus: z.boolean().optional(),
         // COMPAT(workspaceBaseBranch): added after v0.11.2, remove gate after 2027-10-14.
         workspaceBaseBranch: z.boolean().optional(),
@@ -4905,7 +4905,7 @@ export const WorkspaceDescriptorPayloadSchema = z
     pinnedAt: z.string().nullable().optional(),
     // COMPAT(workspaceLabels): added in v0.5.0, remove optional after 2027-08-14.
     labels: z.array(z.string()).optional(),
-    // COMPAT(workspaceUserStatus): added in v0.5.x, remove optional after 2027-08-14.
+    // COMPAT(workspaceUserStatus): added in v0.19.x, remove optional after 2027-08-14.
     // The user-assigned workflow status (board column). Orthogonal to the derived
     // `status` bucket below: that one reflects live agent activity, this one is a
     // label the user placed. Null/absent means unassigned.

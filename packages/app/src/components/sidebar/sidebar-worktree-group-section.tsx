@@ -96,6 +96,8 @@ function WorktreeGroupHeader({
 export function WorktreeGroupSection({
   group,
   collapsed,
+  expanded,
+  onToggleExpanded,
   manualSort,
   onToggleWorktreeGroupCollapsed,
   renderItem,
@@ -110,6 +112,8 @@ export function WorktreeGroupSection({
 }: {
   group: SidebarWorkspaceSubgroup;
   collapsed: boolean;
+  expanded: boolean;
+  onToggleExpanded: (key: string) => void;
   manualSort: boolean;
   onToggleWorktreeGroupCollapsed: (key: string) => void;
   renderItem: (info: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => ReactElement;
@@ -122,20 +126,16 @@ export function WorktreeGroupSection({
   useNestable: boolean;
   dragGestureHostPresented?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
+    onToggleExpanded(group.key);
+  }, [group.key, onToggleExpanded]);
   const { leadingItem, visibleItems, canToggle } = useLimitedSidebarGroup({
     items: group.workspaces,
     selection,
     expanded,
     policy,
   });
-  const displayedItems = useMemo(
-    () => (leadingItem ? [leadingItem, ...visibleItems] : [...visibleItems]),
-    [leadingItem, visibleItems],
-  );
+  const leadingRow = leadingItem ? renderStaticItem(leadingItem) : null;
   const handleToggleCollapsed = useCallback(() => {
     onToggleWorktreeGroupCollapsed(group.key);
   }, [group.key, onToggleWorktreeGroupCollapsed]);
@@ -146,26 +146,29 @@ export function WorktreeGroupSection({
       {collapsed ? null : (
         <>
           {manualSort ? (
-            <DraggableList
-              testID={`sidebar-worktree-group-rows-${group.key}`}
-              data={displayedItems}
-              keyExtractor={workspaceKeyExtractor}
-              renderItem={renderItem}
-              onDragEnd={onDragEnd}
-              extraData={extraData}
-              scrollEnabled={false}
-              useDragHandle
-              nestable={useNestable}
-              simultaneousGestureRef={parentGestureRef}
-              gestureHostPresented={dragGestureHostPresented}
-              containerStyle={styles.workspaceListContainer}
-            />
+            <View testID={`sidebar-worktree-group-rows-${group.key}`}>
+              {leadingRow}
+              <DraggableList
+                data={visibleItems}
+                keyExtractor={workspaceKeyExtractor}
+                renderItem={renderItem}
+                onDragEnd={onDragEnd}
+                extraData={extraData}
+                scrollEnabled={false}
+                useDragHandle
+                nestable={useNestable}
+                simultaneousGestureRef={parentGestureRef}
+                gestureHostPresented={dragGestureHostPresented}
+                containerStyle={styles.workspaceListContainer}
+              />
+            </View>
           ) : (
             <View
               testID={`sidebar-worktree-group-rows-${group.key}`}
               style={styles.workspaceListContainer}
             >
-              {displayedItems.map((item) => renderStaticItem(item))}
+              {leadingRow}
+              {visibleItems.map((item) => renderStaticItem(item))}
             </View>
           )}
           {canToggle ? (

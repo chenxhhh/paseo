@@ -1149,6 +1149,7 @@ function createToolCatalog(
       callerWorkspaceId: callerAgent?.workspaceId,
       resolvedSourceCwd,
       workspaceRegistry: options.workspaceRegistry,
+      projectRegistry: options.projectRegistry,
     });
   }
 
@@ -1760,6 +1761,9 @@ function createToolCatalog(
             ...(title ? { title } : {}),
             ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
             ...workspaceBackgroundIntent(background),
+            ...(callerAgentId
+              ? { callerWorkspaceId: agentManager.getAgent(callerAgentId)?.workspaceId }
+              : {}),
           },
         );
         if (!result.ok) {

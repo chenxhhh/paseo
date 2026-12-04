@@ -28,12 +28,13 @@ import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
 import { useScheduleRuns } from "@/hooks/use-schedule-runs";
 import { density, densityIconProps } from "@/styles/density";
 import { settingsStyles } from "@/styles/settings";
-import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { resolveScheduleTitle } from "@/utils/schedule-format";
 import { formatTimeAgo } from "@/utils/time";
 import type { Theme } from "@/styles/theme";
 import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import {
+  canRunScheduleNow,
+  navigateToScheduleRunAgent,
   resolveRunSheetBodyState,
   type ScheduleRunSheetBodyState,
   type ScheduleRunsSheetView,
@@ -266,20 +267,18 @@ function OpenScheduleRunsSheet({
   // shared "schedules" key), so the new run appears without extra wiring.
   const mutations = useScheduleMutations({ serverId });
   const [runNowPending, setRunNowPending] = useState(false);
-  const canRunNow =
-    schedule.status === "active" && schedule.target.type === "new-agent" && !runNowPending;
+  const canRunNow = canRunScheduleNow(schedule) && !runNowPending;
   const handleRunNow = useCallback(() => {
     setRunNowPending(true);
     mutations
       .runScheduleNow(schedule.id)
-      .catch(() => {
-        // The mutation rolls back its optimistic cache and refetches on error;
-        // surfacing a toast here is out of scope.
+      .catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Failed to run schedule");
       })
       .finally(() => {
         setRunNowPending(false);
       });
-  }, [mutations, schedule.id]);
+  }, [mutations, schedule.id, toast]);
 
   return (
     <AdaptiveModalSheet
@@ -304,6 +303,7 @@ function OpenScheduleRunsSheet({
         runNowPending={runNowPending}
         onRunNow={handleRunNow}
         onOpenRun={handleOpenRun}
+        onClose={onClose}
         onRetry={refetch}
         retrying={isRefetching}
       />
@@ -322,6 +322,7 @@ function ScheduleRunsSheetBody({
   runNowPending,
   onRunNow,
   onOpenRun,
+  onClose,
   onRetry,
   retrying,
 }: {
@@ -335,6 +336,7 @@ function ScheduleRunsSheetBody({
   runNowPending: boolean;
   onRunNow: () => void;
   onOpenRun: (runId: string) => void;
+  onClose: () => void;
   onRetry: () => void;
   retrying: boolean;
 }): ReactElement {
@@ -379,7 +381,7 @@ function ScheduleRunsSheetBody({
   }
 
   if (state.kind === "detail") {
-    return <ScheduleRunDetail run={state.run} now={now} serverId={serverId} />;
+    return <ScheduleRunDetail run={state.run} now={now} serverId={serverId} onClose={onClose} />;
   }
 
   return (
@@ -390,6 +392,7 @@ function ScheduleRunsSheetBody({
       statusFilter={statusFilter}
       onStatusFilterChange={onStatusFilterChange}
       onOpenRun={onOpenRun}
+      onClose={onClose}
     />
   );
 }
@@ -401,6 +404,7 @@ function ScheduleRunsList({
   statusFilter,
   onStatusFilterChange,
   onOpenRun,
+  onClose,
 }: {
   runs: ScheduleRun[];
   serverId: string;
@@ -408,6 +412,7 @@ function ScheduleRunsList({
   statusFilter: ScheduleRunStatusFilter;
   onStatusFilterChange: (filter: ScheduleRunStatusFilter) => void;
   onOpenRun: (runId: string) => void;
+  onClose: () => void;
 }): ReactElement {
   const filtered = useMemo(() => filterScheduleRuns(runs, statusFilter), [runs, statusFilter]);
   const groups = useMemo(() => groupScheduleRunsByDay(filtered, now), [filtered, now]);
@@ -441,6 +446,7 @@ function ScheduleRunsList({
                   now={now}
                   isFirst={index === 0}
                   onOpenRun={onOpenRun}
+                  onClose={onClose}
                 />
               ))}
             </View>
@@ -479,12 +485,14 @@ function ScheduleRunRow({
   now,
   isFirst,
   onOpenRun,
+  onClose,
 }: {
   run: ScheduleRun;
   serverId: string;
   now: number;
   isFirst: boolean;
   onOpenRun: (runId: string) => void;
+  onClose: () => void;
 }): ReactElement {
   const isCompact = useIsCompactFormFactor();
   const [isHovered, setIsHovered] = useState(false);
@@ -534,7 +542,9 @@ function ScheduleRunRow({
         </View>
         <View style={styles.runTrailing}>
           <StatusBadge label={badge.label} variant={badge.variant} />
-          {run.agentId ? <OpenRunAgentButton serverId={serverId} run={run} /> : null}
+          {run.agentId ? (
+            <OpenRunAgentButton serverId={serverId} run={run} onClose={onClose} />
+          ) : null}
           <ThemedChevronRight size={16} uniProps={mutedColorMapping} />
         </View>
       </PressHighlight>
@@ -545,9 +555,11 @@ function ScheduleRunRow({
 function OpenRunAgentButton({
   serverId,
   run,
+  onClose,
 }: {
   serverId: string;
   run: ScheduleRun;
+  onClose: () => void;
 }): ReactElement {
   const router = useRouter();
   const handlePress = useCallback(
@@ -555,13 +567,14 @@ function OpenRunAgentButton({
       // The button sits inside the row's Pressable; stop the drill-down from
       // also firing when navigating to the agent.
       event.stopPropagation();
-      if (!run.agentId) {
-        return;
-      }
-      const route = buildHostAgentDetailRoute(serverId, run.agentId, run.workspaceId ?? undefined);
-      router.push(route as Href);
+      navigateToScheduleRunAgent({
+        serverId,
+        run,
+        onClose,
+        push: (route) => router.push(route as Href),
+      });
     },
-    [router, run.agentId, run.workspaceId, serverId],
+    [onClose, router, run, serverId],
   );
 
   return (
@@ -584,20 +597,23 @@ function RunDetailMetaCard({
   run,
   meta,
   serverId,
+  onClose,
 }: {
   run: ScheduleRun;
   meta: ReturnType<typeof buildScheduleRunDetailMeta>;
   serverId: string;
+  onClose: () => void;
 }): ReactElement {
   const router = useRouter();
   const badge = runBadge(run);
   const handleOpenAgent = useCallback(() => {
-    if (!run.agentId) {
-      return;
-    }
-    const route = buildHostAgentDetailRoute(serverId, run.agentId, run.workspaceId ?? undefined);
-    router.push(route as Href);
-  }, [router, run.agentId, run.workspaceId, serverId]);
+    navigateToScheduleRunAgent({
+      serverId,
+      run,
+      onClose,
+      push: (route) => router.push(route as Href),
+    });
+  }, [onClose, router, run, serverId]);
 
   const agentRowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
@@ -647,10 +663,12 @@ function ScheduleRunDetail({
   run,
   now,
   serverId,
+  onClose,
 }: {
   run: ScheduleRun;
   now: number;
   serverId: string;
+  onClose: () => void;
 }): ReactElement {
   const meta = useMemo(() => buildScheduleRunDetailMeta(run, now), [run, now]);
   const output = run.output ?? "";
@@ -659,7 +677,7 @@ function ScheduleRunDetail({
 
   return (
     <View style={styles.detail}>
-      <RunDetailMetaCard run={run} meta={meta} serverId={serverId} />
+      <RunDetailMetaCard run={run} meta={meta} serverId={serverId} onClose={onClose} />
       {/* error and output can coexist; both render, error first */}
       {run.error ? <Text style={styles.detailError}>{run.error}</Text> : null}
       {displayOutput.length > 0 ? (

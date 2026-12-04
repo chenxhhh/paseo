@@ -1,5 +1,9 @@
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
-import type { WorkspaceStatusDefinition } from "@/utils/workspace-statuses";
+import {
+  getWorkspaceUserStatus,
+  normalizeStatusLabel,
+  type WorkspaceStatusDefinition,
+} from "@/utils/workspace-statuses";
 
 /** How the board slices the same workspaces: by user status, or by project. */
 export type BoardViewMode = "status" | "project";
@@ -104,4 +108,50 @@ export function partitionProjectColumns(columns: readonly BoardColumn[]): {
     }
   }
   return { openColumns, collapsedColumns };
+}
+
+export function selectWorkspacesToReassignOnStatusRetirement(input: {
+  workspaces: readonly SidebarWorkspaceEntry[];
+  retiredStatusId: string;
+  statusesBeforeRemoval: readonly WorkspaceStatusDefinition[];
+  canAssign: (workspace: SidebarWorkspaceEntry) => boolean;
+}): SidebarWorkspaceEntry[] {
+  return input.workspaces.filter(
+    (workspace) =>
+      input.canAssign(workspace) &&
+      getWorkspaceUserStatus({
+        userStatus: workspace.userStatus,
+        statuses: input.statusesBeforeRemoval,
+      }) === input.retiredStatusId,
+  );
+}
+
+export function validateWorkspaceStatusLabel(input: {
+  value: string;
+  statuses: readonly WorkspaceStatusDefinition[];
+  excludeId?: string;
+  duplicateError: string;
+}): string | null {
+  const candidate = normalizeStatusLabel(input.value).toLowerCase();
+  if (!candidate) {
+    return null;
+  }
+  const hasDuplicate = input.statuses.some(
+    (status) =>
+      status.id !== input.excludeId &&
+      normalizeStatusLabel(status.label).toLowerCase() === candidate,
+  );
+  return hasDuplicate ? input.duplicateError : null;
+}
+
+export function stripBoardDraggableDomAttributes(attributes: object): Record<string, unknown> {
+  // BoardCard renders its own interactive button role and focus stop; dnd-kit's
+  // sortable button attributes on the wrapper would create nested buttons on web.
+  const {
+    role: _role,
+    tabIndex: _tabIndex,
+    "aria-roledescription": _roleDescription,
+    ...rest
+  } = attributes as Record<string, unknown>;
+  return rest;
 }

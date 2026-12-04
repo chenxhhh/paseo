@@ -82,7 +82,7 @@ export interface CreatedWorktree extends WorktreeConfig {
    * registered but its working tree is still being materialised in the background. Callers that
    * need files on disk must await `waitForDeferredWorktreePreparation`.
    */
-  preparation?: "ready" | "pending";
+  preparation?: "pending";
   worktreeManagerPluginId?: string;
 }
 
@@ -323,8 +323,6 @@ export interface CreateWorktreeOptions {
   preparedBranchOff?: PreparedWorktreeBranchOff;
   paseoHome?: string;
   worktreesRoot?: string;
-  /** Overrides `worktree.checkout` from paseo.json; defaults to that config value or `eager`. */
-  checkoutMode?: PaseoWorktreeCheckoutMode;
   worktreePath?: string;
 }
 
@@ -404,6 +402,7 @@ export async function getWorktreeCheckoutMode(
 }
 
 const DEFAULT_WORKTREE_GIT_TIMEOUT_MS = 120_000;
+const DEFAULT_DEFERRED_WORKTREE_MATERIALIZE_TIMEOUT_MS = 15 * 60_000;
 
 /**
  * `git worktree add` cost scales with the tracked file count, so a fixed 120s budget fails on
@@ -417,6 +416,22 @@ export function resolveWorktreeGitTimeoutMs(): number {
   }
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_WORKTREE_GIT_TIMEOUT_MS;
+}
+
+/**
+ * Background `git reset --hard HEAD` for `worktree.checkout: "deferred"` waits longer by default
+ * (15m) so 200k-file monorepo materialization is not killed at the 120s foreground git timeout,
+ * while still honoring an explicit `PASEO_WORKTREE_GIT_TIMEOUT_MS` override.
+ */
+export function resolveDeferredWorktreeMaterializeTimeoutMs(): number {
+  const raw = process.env.PASEO_WORKTREE_GIT_TIMEOUT_MS?.trim();
+  if (!raw) {
+    return DEFAULT_DEFERRED_WORKTREE_MATERIALIZE_TIMEOUT_MS;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_DEFERRED_WORKTREE_MATERIALIZE_TIMEOUT_MS;
 }
 
 export async function getWorktreeTeardownTimeoutMs(repoRoot: string): Promise<number> {
@@ -1984,7 +1999,6 @@ async function createWorktreeAtRepositoryRoot({
   worktreeSlug,
   paseoHome,
   worktreesRoot,
-  checkoutMode,
   worktreePath: explicitWorktreePath,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
@@ -2012,7 +2026,7 @@ async function createWorktreeAtRepositoryRoot({
       (await resolveDefaultWorktreePath({ cwd, paseoHome, worktreesRoot, worktreeSlug }));
     await mkdir(dirname(worktreePath), { recursive: true });
 
-    const resolvedCheckoutMode = checkoutMode ?? (await getWorktreeCheckoutMode(cwd));
+    const resolvedCheckoutMode = await getWorktreeCheckoutMode(cwd);
     const deferredCheckout = resolvedCheckoutMode === "deferred";
     const gitTimeout = resolveWorktreeGitTimeoutMs();
 
@@ -2055,7 +2069,7 @@ async function createWorktreeAtRepositoryRoot({
     if (deferredCheckout) {
       scheduleDeferredWorktreePreparation({
         worktreePath,
-        gitTimeout,
+        gitTimeout: resolveDeferredWorktreeMaterializeTimeoutMs(),
       });
     }
 
@@ -2600,6 +2614,52 @@ async function resolveWorktreeMetadata(options: {
 
 const deferredWorktreePreparations = new Map<string, Promise<void>>();
 
+export function normalizeDeferredWorktreeKey(worktreePath: string): string {
+  const resolved = resolve(worktreePath);
+  const compareAsWindows = process.platform === "win32" || /^[a-zA-Z]:[\\/]/.test(resolved);
+  return compareAsWindows ? resolved.toLowerCase() : resolved;
+}
+
+export function findPendingDeferredWorktree<T>(
+  map: ReadonlyMap<string, T>,
+  targetPath: string,
+): T | undefined {
+  if (map.size === 0) {
+    return undefined;
+  }
+  const key = normalizeDeferredWorktreeKey(targetPath);
+  const exact = map.get(key);
+  if (exact !== undefined) {
+    return exact;
+  }
+  const prefix = `${key.replace(/[\\/]+$/, "")}${sep}`;
+  for (const [rootKey, value] of map.entries()) {
+    const rootPrefix = `${rootKey.replace(/[\\/]+$/, "")}${sep}`;
+    if (key.startsWith(rootPrefix) || rootKey.startsWith(prefix)) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export async function withDeferredCheckoutTimeout(
+  pending: Promise<void>,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Timed out after ${timeoutMs}ms waiting for worktree checkout`)),
+      timeoutMs,
+    );
+  });
+  try {
+    await Promise.race([pending, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Runs after `createWorktree` has already returned, so it must never reject into the caller.
  * Failures are recorded and rethrown to whoever awaits `waitForDeferredWorktreePreparation`, so
@@ -2610,6 +2670,7 @@ function scheduleDeferredWorktreePreparation(options: {
   gitTimeout: number;
 }): void {
   const { worktreePath } = options;
+  const worktreeKey = normalizeDeferredWorktreeKey(worktreePath);
   const task = materializeDeferredWorktree(options).catch((error: unknown) => {
     process.emitWarning(
       `Deferred worktree checkout failed for ${worktreePath}: ${
@@ -2621,11 +2682,13 @@ function scheduleDeferredWorktreePreparation(options: {
   });
   // Swallow the rejection on this copy so an unobserved background task cannot crash the process,
   // while the map still hands the rejecting promise to explicit waiters.
-  deferredWorktreePreparations.set(worktreePath, task);
+  deferredWorktreePreparations.set(worktreeKey, task);
   task
     .catch(() => undefined)
     .finally(() => {
-      deferredWorktreePreparations.delete(worktreePath);
+      if (deferredWorktreePreparations.get(worktreeKey) === task) {
+        deferredWorktreePreparations.delete(worktreeKey);
+      }
     });
 }
 
@@ -2646,24 +2709,13 @@ async function materializeDeferredWorktree(options: {
 /** Resolves once a deferred worktree finished materialising (immediately if it already had). */
 export async function waitForDeferredWorktreePreparation(
   worktreePath: string,
-  timeoutMs = 15 * 60_000,
+  timeoutMs = DEFAULT_DEFERRED_WORKTREE_MATERIALIZE_TIMEOUT_MS,
 ): Promise<void> {
-  const pending = deferredWorktreePreparations.get(worktreePath);
+  const pending = findPendingDeferredWorktree(deferredWorktreePreparations, worktreePath);
   if (!pending) {
     return;
   }
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`Timed out after ${timeoutMs}ms waiting for worktree checkout`)),
-      timeoutMs,
-    );
-  });
-  try {
-    await Promise.race([pending, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  await withDeferredCheckoutTimeout(pending, timeoutMs);
 }
 
 interface ResolveWorktreeSourcePlanOptions {

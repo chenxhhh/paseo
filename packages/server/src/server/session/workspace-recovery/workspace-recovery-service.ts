@@ -12,6 +12,7 @@ import {
   mapWorkspaceCwdToWorktree,
   rollbackCreatedPaseoWorktree,
   runPluginWorktreeManagerCheckout,
+  waitForDeferredWorktreePreparation,
   type WorktreeSource,
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
@@ -359,6 +360,9 @@ export function createWorkspaceRecoveryService(deps: {
       worktreesRoot: deps.worktreesRoot,
       ...(hasRecordedWorktreePath ? { worktreePath: previousWorktreePath } : {}),
     });
+    if (result.preparation === "pending") {
+      await waitForDeferredWorktreePreparation(result.worktreePath);
+    }
     return { worktreePath: result.worktreePath, pluginId: null };
   }
 

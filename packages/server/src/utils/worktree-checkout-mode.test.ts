@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getWorktreeCheckoutMode, resolveWorktreeGitTimeoutMs } from "./worktree.js";
+import {
+  getWorktreeCheckoutMode,
+  resolveDeferredWorktreeMaterializeTimeoutMs,
+  resolveWorktreeGitTimeoutMs,
+} from "./worktree.js";
 
 function writePaseoJson(dir: string, config: unknown): void {
   writeFileSync(join(dir, "paseo.json"), JSON.stringify(config), "utf8");
@@ -78,5 +82,12 @@ describe("resolveWorktreeGitTimeoutMs", () => {
     expect(resolveWorktreeGitTimeoutMs()).toBe(120_000);
     process.env.PASEO_WORKTREE_GIT_TIMEOUT_MS = "0";
     expect(resolveWorktreeGitTimeoutMs()).toBe(120_000);
+  });
+
+  it("gives deferred background materialization a 15m default timeout while honoring overrides", () => {
+    delete process.env.PASEO_WORKTREE_GIT_TIMEOUT_MS;
+    expect(resolveDeferredWorktreeMaterializeTimeoutMs()).toBe(15 * 60_000);
+    process.env.PASEO_WORKTREE_GIT_TIMEOUT_MS = "300000";
+    expect(resolveDeferredWorktreeMaterializeTimeoutMs()).toBe(300_000);
   });
 });

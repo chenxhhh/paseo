@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { FolderKanban, KanbanSquare, PanelRightClose } from "lucide-react-native";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
@@ -23,11 +24,12 @@ import { useWorkspaceStatusStore } from "@/stores/workspace-status-store";
 import { useBoardViewPreferencesStore } from "@/stores/board-view-preferences-store";
 import { useWorkspaceUserStatusController } from "@/hooks/use-workspace-user-status";
 import { useHostFeatureMap } from "@/runtime/host-features";
-import { getWorkspaceUserStatus } from "@/utils/workspace-statuses";
+import { getWorkspaceUserStatus, type WorkspaceStatusDefinition } from "@/utils/workspace-statuses";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { BoardCanvas } from "./board-canvas";
 import {
   projectBoardColumn,
+  selectWorkspacesToReassignOnStatusRetirement,
   statusBoardColumn,
   type BoardColumn,
   type BoardViewMode,
@@ -96,6 +98,7 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
  */
 export function BoardScreen(): ReactElement {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const [manageOpen, setManageOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
@@ -168,17 +171,24 @@ export function BoardScreen(): ReactElement {
   // A retired column's workspaces move to the neighbour; every one of them is an
   // ordinary assignment from here on.
   const handleRetire = useCallback(
-    (retiredStatusId: string, reassignToStatusId: string) => {
-      for (const workspace of allWorkspaces) {
-        if (workspace.userStatus === retiredStatusId) {
-          setWorkspaceUserStatus(
-            { serverId: workspace.serverId, workspaceId: workspace.workspaceId },
-            reassignToStatusId,
-          );
-        }
+    (
+      retiredStatusId: string,
+      reassignToStatusId: string,
+      statusesBeforeRemoval: readonly WorkspaceStatusDefinition[],
+    ) => {
+      for (const workspace of selectWorkspacesToReassignOnStatusRetirement({
+        workspaces: allWorkspaces,
+        retiredStatusId,
+        statusesBeforeRemoval,
+        canAssign,
+      })) {
+        setWorkspaceUserStatus(
+          { serverId: workspace.serverId, workspaceId: workspace.workspaceId },
+          reassignToStatusId,
+        );
       }
     },
-    [allWorkspaces, setWorkspaceUserStatus],
+    [allWorkspaces, canAssign, setWorkspaceUserStatus],
   );
 
   const openManage = useCallback(() => setManageOpen(true), []);
@@ -218,13 +228,15 @@ export function BoardScreen(): ReactElement {
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
-        <SegmentedControl
-          options={viewOptions}
-          value={viewMode}
-          onValueChange={setViewMode}
-          size="sm"
-          testID="board-view-toggle"
-        />
+        {!isCompact ? (
+          <SegmentedControl
+            options={viewOptions}
+            value={viewMode}
+            onValueChange={setViewMode}
+            size="sm"
+            testID="board-view-toggle"
+          />
+        ) : null}
         {collapseCandidates.length > 0 ? (
           <DropdownMenu>
             <DropdownMenuTrigger>
@@ -268,6 +280,7 @@ export function BoardScreen(): ReactElement {
       collapsedProjectKeys,
       expandAllProjects,
       hasCollapsedColumns,
+      isCompact,
       openManage,
       setViewMode,
       t,
@@ -292,14 +305,25 @@ export function BoardScreen(): ReactElement {
     <View style={styles.screen}>
       <MenuHeader title={t("workspaceStatus.board.title")} rightContent={headerRight} />
       <View style={styles.filterRow}>
-        <SearchField
-          value={searchInput}
-          onChangeText={setSearchInput}
-          placeholder={t("workspaceStatus.board.searchPlaceholder")}
-          clearAccessibilityLabel={t("workspaceStatus.board.clearSearch")}
-          testID="board-search-input"
-          clearTestID="board-search-clear"
-        />
+        {isCompact ? (
+          <SegmentedControl
+            options={viewOptions}
+            value={viewMode}
+            onValueChange={setViewMode}
+            size="sm"
+            testID="board-view-toggle"
+          />
+        ) : null}
+        <View style={styles.searchFieldWrap}>
+          <SearchField
+            value={searchInput}
+            onChangeText={setSearchInput}
+            placeholder={t("workspaceStatus.board.searchPlaceholder")}
+            clearAccessibilityLabel={t("workspaceStatus.board.clearSearch")}
+            testID="board-search-input"
+            clearTestID="board-search-clear"
+          />
+        </View>
       </View>
       {isEmpty ? (
         <View style={styles.empty} testID="board-empty">
@@ -335,6 +359,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   filterRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[2],
     paddingHorizontal: {
@@ -342,6 +367,11 @@ const styles = StyleSheet.create((theme) => ({
       md: theme.spacing[6],
     },
     paddingTop: theme.spacing[3],
+  },
+  searchFieldWrap: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 160,
   },
   menuCount: {
     color: theme.colors.foregroundMuted,

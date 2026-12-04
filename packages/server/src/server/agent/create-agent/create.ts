@@ -3,7 +3,10 @@ import type { AgentPromptSource } from "../agent-messages/index.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
-import type { CreatePaseoWorktreeInput } from "../../paseo-worktree-service.js";
+import {
+  waitForDeferredPaseoWorktree,
+  type CreatePaseoWorktreeInput,
+} from "../../paseo-worktree-service.js";
 import { expandUserPath, resolvePathFromBase } from "../../path-utils.js";
 import { toWorktreeRequestError } from "../../worktree-errors.js";
 import type {
@@ -594,6 +597,9 @@ async function resolveMcpCwd(params: {
     createPaseoWorktree: dependencies.createPaseoWorktree,
     resolveDefaultBranch: baseBranch ? async () => baseBranch : undefined,
   });
+  if (createdWorktree.worktree.preparation === "pending") {
+    await waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath);
+  }
   return {
     resolvedCwd: createdWorktree.workspace.cwd,
     createdWorkspaceId: createdWorktree.workspace.workspaceId,

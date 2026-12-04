@@ -29,12 +29,13 @@ export interface InheritedWorktreeProjectIdInput {
   callerWorkspaceId: string | undefined;
   resolvedSourceCwd: string;
   workspaceRegistry: Pick<WorkspaceRegistry, "get"> | undefined;
+  projectRegistry?: Pick<ProjectRegistry, "get">;
 }
 
 /**
  * Agent-scoped worktree creates inherit the caller's project when the source
- * path still sits inside that workspace. Anything else falls through to path
- * matching.
+ * path still sits inside that workspace and its project is still active. Anything
+ * else falls through to path matching.
  */
 export async function resolveInheritedProjectIdForWorktreeCreate(
   input: InheritedWorktreeProjectIdInput,
@@ -49,10 +50,16 @@ export async function resolveInheritedProjectIdForWorktreeCreate(
   if (!worktreeSourceOverlapsCallerCwd(input.resolvedSourceCwd, workspace.cwd)) {
     return undefined;
   }
+  if (input.projectRegistry) {
+    const project = await input.projectRegistry.get(workspace.projectId);
+    if (!project || project.archivedAt) {
+      return undefined;
+    }
+  }
   return workspace.projectId;
 }
 
-function worktreeSourceOverlapsCallerCwd(
+export function worktreeSourceOverlapsCallerCwd(
   resolvedSourceCwd: string,
   callerWorkspaceCwd: string,
 ): boolean {

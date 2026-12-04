@@ -625,7 +625,8 @@ export function deriveSidebarLoadingState(input: {
 }
 
 function normalizeWorkspaceDirectoryKey(value: string): string {
-  return value.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-zA-Z]:(?:\/|$)/.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 function areEquivalentWorkspaceDirectories(
@@ -635,12 +636,7 @@ function areEquivalentWorkspaceDirectories(
   if (!left || !right) {
     return false;
   }
-  const compareAsWindows = /^[a-zA-Z]:[\\/]/.test(left) || /^[a-zA-Z]:[\\/]/.test(right);
-  const normalize = (value: string) => {
-    const normalized = normalizeWorkspaceDirectoryKey(value);
-    return compareAsWindows ? normalized.toLowerCase() : normalized;
-  };
-  return normalize(left) === normalize(right);
+  return normalizeWorkspaceDirectoryKey(left) === normalizeWorkspaceDirectoryKey(right);
 }
 
 interface SidebarWorkspaceSubgroupBase {

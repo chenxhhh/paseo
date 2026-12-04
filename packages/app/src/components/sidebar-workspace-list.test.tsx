@@ -18,6 +18,7 @@ import {
   worktreeGroupCollapseKey,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
+import { useSidebarSelectionStore } from "@/sidebar-selection";
 
 vi.hoisted(() => {
   (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
@@ -700,7 +701,7 @@ describe("sidebar project worktree grouping", () => {
     };
   }
 
-  function buildGroupingList() {
+  function buildGroupingList(includeMain = true) {
     const main = groupingWorkspace({
       id: "a-main",
       kind: "local_checkout",
@@ -720,7 +721,7 @@ describe("sidebar project worktree grouping", () => {
       slug: "other",
       branch: "other-branch",
     });
-    const descriptors = [main, feature, other];
+    const descriptors = includeMain ? [main, feature, other] : [feature, other];
     const entries = descriptors.map((descriptor) =>
       createSidebarWorkspaceEntry({ serverId: SERVER_ID, workspace: descriptor }),
     );
@@ -801,9 +802,10 @@ describe("sidebar project worktree grouping", () => {
     input: {
       collapsedWorkspaceGroupKeys?: ReadonlySet<string>;
       onToggleWorktreeGroupCollapsed?: (key: string) => void;
+      includeMain?: boolean;
     } = {},
   ): ReturnType<typeof buildGroupingList> {
-    const grouping = buildGroupingList();
+    const grouping = buildGroupingList(input.includeMain ?? true);
     initializeSidebarState(grouping.descriptors);
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -926,6 +928,38 @@ describe("sidebar project worktree grouping", () => {
     expect(Number.parseFloat(featurePadding)).toBeGreaterThan(
       Number.parseFloat(mainPadding || "0"),
     );
+  });
+
+  it("keeps the project workspace list testID even when ungrouped workspaces are empty", () => {
+    renderList({ includeMain: false });
+
+    expect(
+      container?.querySelector(`[data-testid="sidebar-workspace-list-${viewKey}"]`),
+    ).not.toBeNull();
+    expect(
+      container?.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_ID}:a-feature"]`),
+    ).not.toBeNull();
+  });
+
+  it("skips collapsed subgroup workspaces when resolving Shift+click range selection order", () => {
+    const grouping = buildGroupingList();
+    renderList({
+      collapsedWorkspaceGroupKeys: new Set([grouping.featureGroupKey]),
+    });
+
+    act(() => {
+      useSidebarSelectionStore.getState().enter(`${SERVER_ID}:a-main`);
+      useSidebarSelectionStore.getState().pressWorkspace(`${SERVER_ID}:a-other`, { range: true });
+    });
+
+    expect([...useSidebarSelectionStore.getState().selectedKeys]).toEqual([
+      `${SERVER_ID}:a-main`,
+      `${SERVER_ID}:a-other`,
+    ]);
+
+    act(() => {
+      useSidebarSelectionStore.getState().exit();
+    });
   });
 });
 

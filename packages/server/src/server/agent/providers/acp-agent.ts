@@ -2379,28 +2379,51 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.closed || !this.connection || !this.sessionId) {
+    if (
+      this.closed ||
+      this.retiringForInterrupt ||
+      this.activeInterrupt ||
+      !this.connection ||
+      !this.sessionId
+    ) {
       return { status: "unavailable" };
     }
     if (this.activeForegroundTurnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
-    // A blocked prompt can never settle, so a steer queued behind it could never
-    // be delivered. Only accept when this steer may answer the permission.
-    if (this.pendingPermissions.size > 0) {
-      if (!options.clearPendingPermissions) {
-        return { status: "unavailable" };
-      }
-      await this.clearPendingPermissionsForSteer();
-      if (this.activeForegroundTurnId !== options.expectedTurnId) {
-        return { status: "unavailable" };
-      }
+    if (this.pendingPermissions.size > 0 && !options.clearPendingPermissions) {
+      return { status: "unavailable" };
     }
-    this.pendingSteers.push({
+    // Queue BEFORE denying permissions so if a denied permission lets the
+    // in-flight prompt settle in the same turn, handlePromptResponse picks up
+    // this steer instead of finishing the turn out from under us.
+    const steerEntry = {
       prompt,
       messageId: options.clientMessageId ?? randomUUID(),
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
-    });
+    };
+    this.pendingSteers.push(steerEntry);
+    if (this.pendingPermissions.size > 0) {
+      let delivered = false;
+      try {
+        await this.clearPendingPermissionsForSteer();
+        delivered = !this.pendingSteers.includes(steerEntry);
+      } catch (error) {
+        const index = this.pendingSteers.indexOf(steerEntry);
+        if (index !== -1) this.pendingSteers.splice(index, 1);
+        throw error;
+      }
+      if (
+        !delivered &&
+        (this.activeForegroundTurnId !== options.expectedTurnId ||
+          this.retiringForInterrupt ||
+          this.activeInterrupt)
+      ) {
+        const index = this.pendingSteers.indexOf(steerEntry);
+        if (index !== -1) this.pendingSteers.splice(index, 1);
+        return { status: "unavailable" };
+      }
+    }
     return { status: "accepted" };
   }
 
@@ -4113,6 +4136,23 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
+    if (
+      response.stopReason === "end_turn" &&
+      this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES &&
+      this.lastTimelineItem?.type === "todo" &&
+      this.lastTimelineItem.items.some((item) => !item.completed)
+    ) {
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        turnId,
+        item: {
+          type: "assistant_message",
+          text: "Stopped automatic continuation after reaching the retry limit with remaining pending plan items.",
+        },
+      });
+    }
+
     this.finishTurn({
       type: "turn_completed",
       provider: this.provider,
@@ -4124,6 +4164,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private shouldResumeAfterPlanYield(stopReason: PromptResponse["stopReason"]): boolean {
     const promptStillLive = !this.closed && this.connection != null && this.sessionId != null;
     if (stopReason !== "end_turn" || !promptStillLive) {
+      return false;
+    }
+    if (
+      this.currentMode &&
+      /(?:^|[-_:\s])(plan|ask|architect)(?:$|[-_:\s])/i.test(this.currentMode)
+    ) {
       return false;
     }
     if (this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES) {
@@ -4265,7 +4311,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.activeForegroundTurnId = null;
     this.fallbackAssistantMessageId = null;
     // A steer is only deliverable inside the turn it was admitted to.
+    const undeliveredCount = this.pendingSteers.length;
     this.pendingSteers.length = 0;
+    if (event.type === "turn_failed" && undeliveredCount > 0) {
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        turnId: event.turnId,
+        item: {
+          type: "assistant_message",
+          text: `${undeliveredCount} queued message(s) were not delivered because the turn failed.`,
+        },
+      });
+    }
     if (this.submittedUserMessageTurnId === event.turnId) {
       this.submittedUserMessageTurnId = null;
     }

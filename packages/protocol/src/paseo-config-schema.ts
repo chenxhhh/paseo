@@ -110,6 +110,8 @@ export const WorktreeConfigSchema = PaseoWorktreeConfigRawSchema.extend({
     .max(MAX_TIMER_DELAY_MS)
     .optional()
     .catch(undefined),
+  // Its own catch, so an invalid checkout mode doesn't drop the worktree lifecycle config.
+  checkout: PaseoWorktreeCheckoutModeSchema.optional().catch(undefined),
 })
   .passthrough()
   .catch({ setup: [], teardown: [] });
@@ -119,7 +121,6 @@ export const ScriptEntrySchema = PaseoScriptEntryRawSchema.catch({});
 export const PaseoConfigSchema = PaseoConfigRawSchema.extend({
   worktree: WorktreeConfigSchema.optional(),
   scripts: z.record(z.string(), ScriptEntrySchema).optional().catch({}),
-  metadataGeneration: PaseoMetadataGenerationSchema.optional(),
 })
   .passthrough()
   .catch({});

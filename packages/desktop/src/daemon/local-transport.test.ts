@@ -1,8 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
+
+const { getAllWindowsMock } = vi.hoisted(() => ({
+  getAllWindowsMock: vi.fn<() => unknown[]>(() => []),
+}));
+
+vi.mock("electron", () => ({
+  BrowserWindow: {
+    getAllWindows: getAllWindowsMock,
+  },
+  app: { getPath: () => "/tmp" },
+  Menu: {},
+  clipboard: {},
+  ipcMain: {},
+  nativeTheme: { shouldUseDarkColors: false },
+  shell: {},
+}));
+
 import {
   buildSshArgs,
   buildSshSpawnEnv,
   createLocalTransportManager,
+  emitTransportEvent,
   LOCAL_TRANSPORT_SETUP_TIMEOUT_MS,
   parseTransportTarget,
   resolveSshFailureDetail,
@@ -227,5 +245,47 @@ describe("local transport session lifecycle", () => {
     expect(endpoint.close).toHaveBeenCalledTimes(1);
     expect(createWebSocket).not.toHaveBeenCalled();
     expect(events).toEqual([]);
+  });
+
+  it("skips crashed or destroyed windows without dropping delivery to live windows", () => {
+    const crashedSend = vi.fn(() => {
+      throw new Error("Render frame disposed");
+    });
+    const liveSend = vi.fn();
+    getAllWindowsMock.mockReturnValueOnce([
+      {
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false,
+          isCrashed: () => true,
+          mainFrame: {},
+          send: crashedSend,
+        },
+      },
+      {
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false,
+          isCrashed: () => false,
+          mainFrame: null,
+          send: crashedSend,
+        },
+      },
+      {
+        isDestroyed: () => false,
+        webContents: {
+          isDestroyed: () => false,
+          isCrashed: () => false,
+          mainFrame: {},
+          send: liveSend,
+        },
+      },
+    ]);
+
+    const payload: TransportEventPayload = { sessionId: "s-1", kind: "open" };
+    emitTransportEvent(payload);
+
+    expect(crashedSend).not.toHaveBeenCalled();
+    expect(liveSend).toHaveBeenCalledWith("paseo:event:local-daemon-transport-event", payload);
   });
 });

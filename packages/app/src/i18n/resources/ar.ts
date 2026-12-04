@@ -260,6 +260,7 @@ export const ar: TranslationResources = {
       scopeGlobalHint: "متاح في كل المشاريع",
       labelRequired: "التسمية مطلوبة",
       promptRequired: "المطالبة مطلوبة",
+      limitReached: "تم بلوغ الحد الأقصى وهو {{max}} من الأوامر السريعة",
     },
     github: {
       searching: "جارٍ البحث...",
@@ -1308,6 +1309,7 @@ export const ar: TranslationResources = {
       addTitle: "عمود جديد",
       namePlaceholder: "اسم العمود",
       renameTitle: "إعادة تسمية العمود",
+      duplicateName: "يوجد عمود بهذا الاسم بالفعل",
       moveLeft: "تحريك لليسار",
       moveRight: "تحريك لليمين",
       remove: "إزالة العمود",

@@ -106,7 +106,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   labels: z.array(z.string()).optional(),
-  // COMPAT(workspaceUserStatus): added in v0.5.x, remove optional parsing after 2027-08-14.
+  // COMPAT(workspaceUserStatus): added in v0.19.x, remove optional parsing after 2027-08-14.
   // User-assigned workflow status (board column); the catalog itself is client-side.
   userStatus: z
     .string()

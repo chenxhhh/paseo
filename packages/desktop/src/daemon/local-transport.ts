@@ -1,6 +1,6 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
-import { BrowserWindow } from "electron";
 import { WebSocket, type RawData } from "ws";
+import { broadcastToLiveWindows } from "../window/window-manager.js";
 import {
   buildSshProxyArgs,
   buildSshSpawnEnv,
@@ -80,10 +80,8 @@ export interface LocalTransportManager {
 const WS_ENDPOINT_PATH = "/ws";
 export const LOCAL_TRANSPORT_SETUP_TIMEOUT_MS = 30_000;
 
-function emitTransportEvent(payload: TransportEventPayload): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send("paseo:event:local-daemon-transport-event", payload);
-  }
+export function emitTransportEvent(payload: TransportEventPayload): void {
+  broadcastToLiveWindows("paseo:event:local-daemon-transport-event", payload);
 }
 
 /**

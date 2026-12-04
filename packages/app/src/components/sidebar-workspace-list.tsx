@@ -1266,7 +1266,11 @@ function WorkspaceRowInner({
                   onTogglePin={onTogglePin}
                 />
               </SidebarWorkspaceRowContent>
-              <WorkspaceAgentRows agents={workspace.activeAgents} backdrop={backdrop} />
+              <WorkspaceAgentRows
+                agents={workspace.activeAgents}
+                backdrop={backdrop}
+                nested={inSubgroup}
+              />
               {feedback}
             </SidebarWorkspaceContextMenu>
           </View>
@@ -1615,6 +1619,7 @@ function ProjectBlock({
   shortcutIndexByWorkspaceKey,
   onToggleCollapsed,
   workspacesExpanded,
+  expandedProjectKeys,
   onToggleWorkspacesExpanded,
   onWorkspacePress,
   parentGestureRef,
@@ -1647,6 +1652,7 @@ function ProjectBlock({
   onToggleCollapsed: (projectViewKey: string) => void;
   /** "Show more" on this project's workspaces, owned by the list so a drop's remount keeps it. */
   workspacesExpanded: boolean;
+  expandedProjectKeys: ReadonlySet<string>;
   onToggleWorkspacesExpanded: (projectViewKey: string) => void;
   onWorkspacePress?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
@@ -1886,14 +1892,13 @@ function ProjectBlock({
     if (project.workspaces.length > 0) {
       const leadingWorkspaceRow = leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null;
       projectChildren = (
-        <>
+        <View testID={`sidebar-workspace-list-${project.viewKey}`}>
           {grouping.ungrouped.length > 0 ? (
             <>
               {manualSort ? (
                 <>
                   {leadingWorkspaceRow}
                   <DraggableList
-                    testID={`sidebar-workspace-list-${project.viewKey}`}
                     data={visibleWorkspaces}
                     keyExtractor={workspaceKeyExtractor}
                     renderItem={renderWorkspace}
@@ -1908,10 +1913,7 @@ function ProjectBlock({
                   />
                 </>
               ) : (
-                <View
-                  testID={`sidebar-workspace-list-${project.viewKey}`}
-                  style={styles.workspaceListContainer}
-                >
+                <View style={styles.workspaceListContainer}>
                   {leadingWorkspaceRow}
                   {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
                 </View>
@@ -1930,6 +1932,8 @@ function ProjectBlock({
               key={group.key}
               group={group}
               collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
+              expanded={expandedProjectKeys.has(group.key)}
+              onToggleExpanded={onToggleWorkspacesExpanded}
               manualSort={manualSort}
               onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
               renderItem={renderWorktreeWorkspace}
@@ -1943,7 +1947,7 @@ function ProjectBlock({
               dragGestureHostPresented={dragGestureHostActive}
             />
           ))}
-        </>
+        </View>
       );
     } else if (rowModel.trailingAction.kind === "new_workspace") {
       projectChildren = (
@@ -2010,6 +2014,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
     previous.onToggleCollapsed === next.onToggleCollapsed &&
     previous.workspacesExpanded === next.workspacesExpanded &&
+    previous.expandedProjectKeys === next.expandedProjectKeys &&
     previous.onToggleWorkspacesExpanded === next.onToggleWorkspacesExpanded &&
     previous.onWorkspacePress === next.onWorkspacePress &&
     previous.parentGestureRef === next.parentGestureRef &&
@@ -2379,6 +2384,7 @@ function ProjectModeList({
     visiblePinnedChats,
     unpinnedProjects,
     collapsedProjectKeys,
+    collapsedWorkspaceGroupKeys,
     expandedProjectKeys,
     selectionEnabled,
     activeWorkspaceSelection,
@@ -2390,6 +2396,7 @@ function ProjectModeList({
     visiblePinnedChats,
     unpinnedProjects,
     collapsedProjectKeys,
+    collapsedWorkspaceGroupKeys,
     expandedProjectKeys,
     selectionEnabled,
     activeWorkspaceSelection,
@@ -2410,19 +2417,35 @@ function ProjectModeList({
         current.workspaceEntriesByKey,
       );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
-      for (const project of current.unpinnedProjects) {
-        if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
-          continue;
-        }
+      const pushLimited = (items: readonly SidebarWorkspacePlacement[], expanded: boolean) => {
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
-          items: project.workspaces,
+          items,
           selection,
-          expanded: current.expandedProjectKeys.has(project.viewKey),
+          expanded,
           policy,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
         for (const item of visibleItems) {
           keys.push(item.workspaceKey);
+        }
+      };
+      for (const project of current.unpinnedProjects) {
+        if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
+          continue;
+        }
+        const grouping = groupProjectWorkspaces({
+          projectViewKey: project.viewKey,
+          workspaces: project.workspaces,
+          workspaceEntriesByKey: current.workspaceEntriesByKey,
+        });
+        if (grouping.ungrouped.length > 0) {
+          pushLimited(grouping.ungrouped, current.expandedProjectKeys.has(project.viewKey));
+        }
+        for (const group of [...grouping.branchGroups, ...grouping.worktreeGroups]) {
+          if (current.collapsedWorkspaceGroupKeys.has(group.key)) {
+            continue;
+          }
+          pushLimited(group.workspaces, current.expandedProjectKeys.has(group.key));
         }
       }
       return keys;
@@ -2607,6 +2630,7 @@ function ProjectModeList({
           shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
           onToggleCollapsed={onToggleProjectCollapsed}
           workspacesExpanded={expandedProjectKeys.has(item.viewKey)}
+          expandedProjectKeys={expandedProjectKeys}
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
           manualSort={manualSort}

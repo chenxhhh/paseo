@@ -43,7 +43,7 @@ export function BoardCardMenu({
   );
 
   return (
-    <DropdownMenu open={workspace !== null} onOpenChange={handleOpenChange}>
+    <DropdownMenu open={workspace !== null} onOpenChange={handleOpenChange} compactMode="sheet">
       {/* The card is the trigger; this zero-size stand-in exists only because a
           controlled menu still mounts one. */}
       <DropdownMenuTrigger

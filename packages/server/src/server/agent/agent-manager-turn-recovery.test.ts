@@ -510,4 +510,95 @@ describe("turn auto-recovery", () => {
       rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  test("cancels backoff timer when a new user turn emits turn_started synchronously inside startTurn", async () => {
+    vi.useFakeTimers();
+    const { manager, client, agent, workdir } = await setupManager([
+      { kind: "abnormal" },
+      { kind: "normal" },
+    ]);
+    try {
+      const first = manager.runAgent(agent.id, "hello");
+      await vi.advanceTimersByTimeAsync(0);
+      await first;
+
+      const session = client.session!;
+      const emitSyncCompletion = (turnId: string) =>
+        session.pushEvent({ type: "turn_completed", provider: session.provider, turnId });
+      // Simulate ACP emitting synchronous turn_started + user_message echo before returning.
+      vi.spyOn(session, "startTurn").mockImplementationOnce(async (prompt) => {
+        session.prompts.push(prompt);
+        const turnId = "sync-turn-2";
+        session.pushEvent({ type: "turn_started", provider: session.provider, turnId });
+        session.pushEvent({
+          type: "timeline",
+          provider: session.provider,
+          turnId,
+          item: assistantItem("handled by user"),
+        });
+        setTimeout(emitSyncCompletion, 0, turnId);
+        return { turnId };
+      });
+
+      const second = manager.runAgent(agent.id, "user follow-up");
+      await vi.advanceTimersByTimeAsync(0);
+      await second;
+
+      // Old 5s recovery timer must NOT fire after the synchronous follow-up completed cleanly.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(session.prompts).toHaveLength(2);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test("still dispatches terminal event to listeners if recovery scheduling fails", async () => {
+    vi.useFakeTimers();
+    const { manager, agent, workdir } = await setupManager([{ kind: "abnormal" }]);
+    try {
+      const streamed: AgentManagerEvent[] = [];
+      manager.subscribe((event) => {
+        streamed.push(event);
+      });
+      // Inject a timeline failure only when reading/writing inside recovery scheduling.
+      const timeline = (manager as unknown as { timeline: { lastItem: () => Promise<never> } })
+        .timeline;
+      vi.spyOn(timeline, "lastItem").mockRejectedValueOnce(new Error("sqlite disk full"));
+
+      const run = manager.runAgent(agent.id, "hello");
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect(
+        streamed.some(
+          (event) => event.type === "agent_stream" && event.event.type === "turn_completed",
+        ),
+      ).toBe(true);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test("flags attention and records failure notice if firing scheduled recovery fails unexpectedly", async () => {
+    vi.useFakeTimers();
+    const { manager, client, agent, workdir } = await setupManager([{ kind: "abnormal" }]);
+    try {
+      const run = manager.runAgent(agent.id, "hello");
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      vi.spyOn(client.session!, "startTurn").mockRejectedValueOnce(new Error("session crashed"));
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(manager.getAgent(agent.id)?.attention.requiresAttention).toBe(true);
+      expect(
+        (await recoveryNotices(manager, agent.id)).some((notice) => notice.includes("could not")),
+      ).toBe(true);
+    } finally {
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
 });

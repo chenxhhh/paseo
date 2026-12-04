@@ -15,11 +15,14 @@ import {
 } from "./worktree-core.js";
 import {
   type CreatedWorktree,
+  findPendingDeferredWorktree,
   mapWorkspaceRelativeCwdToWorktree,
+  normalizeDeferredWorktreeKey,
   rollbackCreatedPaseoWorktree,
   seedPaseoConfigFile,
   validateBranchSlug,
   waitForDeferredWorktreePreparation,
+  withDeferredCheckoutTimeout,
   type WorktreeConfig,
 } from "../utils/worktree.js";
 import { getCurrentBranch, localBranchExists, renameCurrentBranch } from "../utils/checkout-git.js";
@@ -87,24 +90,12 @@ export async function waitForDeferredPaseoWorktree(
   worktreePath: string,
   timeoutMs = 15 * 60_000,
 ): Promise<void> {
-  const key = resolve(worktreePath);
-  const pending = deferredPaseoWorktreePreparations.get(key);
+  const pending = findPendingDeferredWorktree(deferredPaseoWorktreePreparations, worktreePath);
   if (!pending) {
     await waitForDeferredWorktreePreparation(worktreePath, timeoutMs);
     return;
   }
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`Timed out after ${timeoutMs}ms waiting for worktree checkout`)),
-      timeoutMs,
-    );
-  });
-  try {
-    await Promise.race([pending, timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  await withDeferredCheckoutTimeout(pending, timeoutMs);
 }
 
 export async function createPaseoWorktree(
@@ -182,7 +173,7 @@ async function createPaseoWorktreeWithPriority(
     deps.github.invalidate({ cwd: createdWorktree.worktree.worktreePath });
 
     if (isDeferredPreparation && deferredCheckoutPromise) {
-      const worktreeKey = resolve(createdWorktree.worktree.worktreePath);
+      const worktreeKey = normalizeDeferredWorktreeKey(createdWorktree.worktree.worktreePath);
       const preparationTask = (async () => {
         await deferredCheckoutPromise;
         await finalizeWorktreeDirectory();

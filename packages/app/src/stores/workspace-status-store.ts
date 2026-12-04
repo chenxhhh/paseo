@@ -22,7 +22,6 @@ interface WorkspaceStatusStoreState {
   setStatusColor: (id: string, color: WorkspaceStatusDefinition["color"]) => void;
   moveStatus: (id: string, delta: 1 | -1) => void;
   removeStatus: (id: string) => void;
-  resetStatuses: () => void;
 }
 
 const WorkspaceStatusDefinitionSchema = z.object({
@@ -54,13 +53,16 @@ export const useWorkspaceStatusStore = create<WorkspaceStatusStoreState>()(
     (set, get) => ({
       statuses: cloneDefaultWorkspaceStatuses(),
       addStatus: (label) => {
-        const next: WorkspaceStatusDefinition = {
+        const draft: WorkspaceStatusDefinition = {
           id: makeWorkspaceStatusId(label, get().statuses),
           label,
           color: "sky",
         };
-        set((state) => ({ statuses: normalizeWorkspaceStatuses([...state.statuses, next]) }));
-        return next;
+        const normalized = normalizeWorkspaceStatuses([...get().statuses, draft]);
+        set({ statuses: normalized });
+        return (
+          normalized.find((status) => status.id === draft.id) ?? normalized[normalized.length - 1]
+        );
       },
       renameStatus: (id, label) =>
         set((state) => ({
@@ -97,7 +99,6 @@ export const useWorkspaceStatusStore = create<WorkspaceStatusStoreState>()(
             ),
           };
         }),
-      resetStatuses: () => set({ statuses: cloneDefaultWorkspaceStatuses() }),
     }),
     {
       name: WORKSPACE_STATUS_STORAGE_KEY,

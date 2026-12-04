@@ -22,6 +22,35 @@ const eventChannelSubscriptions = new Map<
   }
 >();
 
+function subscribeChannel(channel: string, handler: EventHandler): () => void {
+  let subscription = eventChannelSubscriptions.get(channel);
+  if (!subscription) {
+    const handlers = new Set<EventHandler>();
+    const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
+      for (const registeredHandler of Array.from(handlers)) {
+        registeredHandler(payload);
+      }
+    };
+    subscription = { listener, handlers };
+    eventChannelSubscriptions.set(channel, subscription);
+    ipcRenderer.on(channel, listener);
+  }
+  // Wrap each subscription so registering the same function reference twice keeps independent unsubscribes.
+  const entry: EventHandler = (payload) => handler(payload);
+  subscription.handlers.add(entry);
+  return () => {
+    const current = eventChannelSubscriptions.get(channel);
+    if (!current) {
+      return;
+    }
+    current.handlers.delete(entry);
+    if (current.handlers.size === 0) {
+      eventChannelSubscriptions.delete(channel);
+      ipcRenderer.removeListener(channel, current.listener);
+    }
+  };
+}
+
 function readArgValue(prefix: string): string | undefined {
   return process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length);
 }
@@ -62,33 +91,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       } | null>,
   },
   events: {
-    on: (event: string, handler: EventHandler): Promise<() => void> => {
-      const channel = `paseo:event:${event}`;
-      let subscription = eventChannelSubscriptions.get(channel);
-      if (!subscription) {
-        const handlers = new Set<EventHandler>();
-        const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
-          for (const registeredHandler of Array.from(handlers)) {
-            registeredHandler(payload);
-          }
-        };
-        subscription = { listener, handlers };
-        eventChannelSubscriptions.set(channel, subscription);
-        ipcRenderer.on(channel, listener);
-      }
-      subscription.handlers.add(handler);
-      return Promise.resolve(() => {
-        const current = eventChannelSubscriptions.get(channel);
-        if (!current) {
-          return;
-        }
-        current.handlers.delete(handler);
-        if (current.handlers.size === 0) {
-          eventChannelSubscriptions.delete(channel);
-          ipcRenderer.removeListener(channel, current.listener);
-        }
-      });
-    },
+    on: (event: string, handler: EventHandler): Promise<() => void> =>
+      Promise.resolve(subscribeChannel(`paseo:event:${event}`, handler)),
   },
   window: {
     openNew: (options?: { pendingOpenProjectPath?: string | null }) =>
@@ -103,15 +107,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       isFullscreen: () => ipcRenderer.invoke("paseo:window:isFullscreen"),
       updateChrome: (update: { backgroundColor?: string; trafficLightOffsetY?: number }) =>
         ipcRenderer.invoke("paseo:window:updateChrome", update),
-      onResized: (handler: EventHandler): (() => void) => {
-        const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
-          handler(payload);
-        };
-        ipcRenderer.on("paseo:window:resized", listener);
-        return () => {
-          ipcRenderer.removeListener("paseo:window:resized", listener);
-        };
-      },
+      onResized: (handler: EventHandler): (() => void) =>
+        subscribeChannel("paseo:window:resized", handler),
       setBadgeCount: (count?: number) => ipcRenderer.invoke("paseo:window:setBadgeCount", count),
     }),
   },

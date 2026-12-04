@@ -1490,6 +1490,39 @@ describe("groupProjectWorkspaces", () => {
     ]);
     expect(result.branchGroups[0]?.key).toBe(branchGroupCollapseKey("proj", "main"));
   });
+
+  it("merges worktrees whose Windows drive letters differ only by case or slashes", () => {
+    const upper = groupingPlacement({
+      id: "win-upper",
+      kind: "worktree",
+      directory: "D:\\repo\\.worktrees\\feat",
+      projectRootPath: "D:\\repo",
+    });
+    const lower = groupingPlacement({
+      id: "win-lower",
+      kind: "worktree",
+      directory: "d:/repo/.worktrees/feat/",
+      projectRootPath: "D:/repo",
+    });
+
+    const result = groupProjectWorkspaces({
+      projectViewKey: "proj",
+      workspaces: [upper.placement, lower.placement],
+      workspaceEntriesByKey: new Map([
+        [upper.entry.workspaceKey, upper.entry],
+        [lower.entry.workspaceKey, lower.entry],
+      ]),
+    });
+
+    expect(result.worktreeGroups).toHaveLength(1);
+    expect(result.worktreeGroups[0]?.workspaces.map((placement) => placement.workspaceId)).toEqual([
+      "win-upper",
+      "win-lower",
+    ]);
+    expect(worktreeGroupCollapseKey("proj", "D:\\repo\\.worktrees\\feat")).toBe(
+      worktreeGroupCollapseKey("proj", "d:/repo/.worktrees/feat/"),
+    );
+  });
 });
 
 it("retains unrelated projects and keyed row placements when one project reorders", () => {
