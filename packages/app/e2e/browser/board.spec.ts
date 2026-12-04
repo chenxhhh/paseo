@@ -37,22 +37,33 @@ test.describe("workspace board", () => {
         .first()
         .click();
       await page.getByTestId("board-manage-done").click();
+      await expect(sheet).toBeHidden();
 
       const verifiedLane = page.getByTestId("board-column-verified");
       await expect(verifiedLane).toBeVisible({ timeout: 10_000 });
 
+      const columns = page.getByTestId("board-columns");
+      await columns.evaluate((node) => {
+        node.scrollLeft = 360;
+      });
+
       const source = page.getByTestId(getBoardCardTestId(project.workspaceId));
-      await source.hover();
-      await page.mouse.down();
       const targetBox = await verifiedLane.boundingBox();
       const sourceBox = await source.boundingBox();
-      if (!targetBox || !sourceBox) {
+      const viewport = page.viewportSize();
+      if (!targetBox || !sourceBox || !viewport) {
         throw new Error("Board drag targets were not measurable");
       }
-      await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, {
+      await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+      await page.mouse.down();
+      const dropX = Math.min(targetBox.x + targetBox.width / 2, viewport.width - 40);
+      await page.mouse.move(dropX, targetBox.y + targetBox.height / 2, {
         steps: 12,
       });
       await page.mouse.up();
+      await expect(verifiedLane.getByTestId(getBoardCardTestId(project.workspaceId))).toBeVisible({
+        timeout: 10_000,
+      });
 
       // The assignment round-trips through the daemon: after a reload the card
       // is still on the lane it was dropped on.

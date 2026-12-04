@@ -90,7 +90,6 @@ function WorkspaceStatusPickerPage({
       <MenuItem
         leading={clearLeading}
         disabled={!supported || userStatus == null}
-        closeOnSelect={false}
         onSelect={clearStatus}
         testID="workspace-status-picker-clear"
       >
@@ -121,7 +120,6 @@ function StatusPickerRow({
       leading={leading}
       selected={selected}
       disabled={disabled}
-      closeOnSelect={false}
       onSelect={handleSelect}
       testID={`workspace-status-picker-row-${status.id}`}
     >

@@ -478,7 +478,9 @@ test.describe("Sidebar project grouping", () => {
     await openScenario(page, projectWithWorktrees);
     const group = page.getByRole("group", { name: "Worktree grouping project", exact: true });
     await expect(group).toBeVisible({ timeout: 30_000 });
-    const headers = group.locator('[data-testid^="sidebar-worktree-group-"]');
+    const headers = group.locator(
+      '[data-testid^="sidebar-worktree-group-"][data-testid*="::worktree::"]:not([data-testid^="sidebar-worktree-group-rows-"]):not([data-testid^="sidebar-worktree-group-show-more-"])',
+    );
     await expect(headers).toHaveCount(2, { timeout: 30_000 });
     await expect(headers.filter({ hasText: "feature-alpha" })).toBeVisible();
     await expect(headers.filter({ hasText: "feature-beta" })).toBeVisible();
