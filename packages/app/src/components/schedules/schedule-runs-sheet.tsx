@@ -9,7 +9,10 @@ import {
 } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
 import {
   AdaptiveModalSheet,
   SheetHeaderIconButton,

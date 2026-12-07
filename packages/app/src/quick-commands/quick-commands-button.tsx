@@ -2,7 +2,9 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ListPlus, Settings2, Zap } from "lucide-react-native";
+import ListPlus from "lucide-react-native/icons/list-plus";
+import Settings2 from "lucide-react-native/icons/settings-2";
+import Zap from "lucide-react-native/icons/zap";
 import {
   DropdownMenu,
   DropdownMenuContent,

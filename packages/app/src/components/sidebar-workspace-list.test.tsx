@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import React from "react";
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createProjectViewKey } from "@/projects/workspace-structure";
 import {
   branchGroupCollapseKey,
@@ -132,7 +132,6 @@ vi.mock("@/components/rename-modal", () => ({
 vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ children }: { children?: React.ReactNode }) =>
     React.createElement("div", null, children),
-  AdaptiveTextInput: "input",
 }));
 
 vi.mock("@/components/sidebar/sidebar-workspace-menu", () => {
@@ -819,13 +818,13 @@ describe("sidebar project worktree grouping", () => {
     act(() => {
       root?.render(
         <QueryClientProvider client={queryClient!}>
-          <KeyboardActionDispatcherProvider>
+          <CoreRegistriesProvider>
             <GroupingListHarness
               grouping={grouping}
               collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
               onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
             />
-          </KeyboardActionDispatcherProvider>
+          </CoreRegistriesProvider>
         </QueryClientProvider>,
       );
     });
@@ -1113,12 +1112,12 @@ describe("sidebar project branch grouping", () => {
     act(() => {
       root?.render(
         <QueryClientProvider client={queryClient!}>
-          <KeyboardActionDispatcherProvider>
+          <CoreRegistriesProvider>
             <BranchGroupingListHarness
               grouping={grouping}
               collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
             />
-          </KeyboardActionDispatcherProvider>
+          </CoreRegistriesProvider>
         </QueryClientProvider>,
       );
     });

@@ -3,23 +3,21 @@ import { useCallback, useMemo, type ComponentType, type ReactElement } from "rea
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import {
-  ArrowDown,
-  ArrowUp,
-  Blocks,
-  CalendarClock,
-  Gauge,
-  History,
-  KanbanSquare,
-  Plus,
-  Search,
-  type LucideIcon,
-} from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Blocks from "lucide-react-native/icons/blocks";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import Gauge from "lucide-react-native/icons/gauge";
+import Plus from "lucide-react-native/icons/plus";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import Search from "lucide-react-native/icons/search";
+import KanbanSquare from "lucide-react-native/icons/square-kanban";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Switch } from "@/components/ui/switch";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
   builtinSidebarNavLabelKey,

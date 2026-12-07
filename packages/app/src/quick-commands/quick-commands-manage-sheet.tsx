@@ -5,12 +5,11 @@ import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { FolderOpen, Globe, Zap } from "lucide-react-native";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Globe from "lucide-react-native/icons/globe";
+import Zap from "lucide-react-native/icons/zap";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
@@ -269,7 +268,7 @@ export function QuickCommandsManageSheet({
       ) : (
         <View>
           <SettingsSection title={t("composer.quickCommands.labelLabel")}>
-            <AdaptiveTextInput
+            <FormTextInput
               key={`label-${editor.id ?? "new"}`}
               initialValue={editor.label}
               onChangeText={changeLabel}
@@ -280,7 +279,7 @@ export function QuickCommandsManageSheet({
             />
           </SettingsSection>
           <SettingsSection title={t("composer.quickCommands.promptLabel")}>
-            <AdaptiveTextInput
+            <FormTextInput
               key={`prompt-${editor.id ?? "new"}`}
               initialValue={editor.prompt}
               onChangeText={changePrompt}

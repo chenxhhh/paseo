@@ -3,7 +3,9 @@ import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, ChevronsRight } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import ChevronsRight from "lucide-react-native/icons/chevrons-right";
 import { laneTintStyle, statusDotStyle } from "@/utils/workspace-status-colors";
 import type { BoardColumn, BoardColumnGroup } from "./board-canvas.shared";
 
