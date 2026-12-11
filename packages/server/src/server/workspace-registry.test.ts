@@ -82,6 +82,28 @@ describe("workspace registries", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  test.each(["in-progress", null])(
+    "loads a workspace with legacy user-assigned status %s",
+    async (userStatus) => {
+      const workspace = createPersistedWorkspaceRecord({
+        workspaceId: "workspace-one",
+        projectId: "project-one",
+        cwd: path.join(tmpDir, "checkout"),
+        kind: "local_checkout",
+        displayName: "checkout",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      });
+      await writeJsonFileAtomic(path.join(tmpDir, "projects", "workspaces.json"), [
+        { ...workspace, userStatus },
+      ]);
+
+      await workspaceRegistry.initialize();
+
+      expect(await workspaceRegistry.listActive()).toEqual([workspace]);
+    },
+  );
+
   test("creates, updates, archives, deletes, and lists project records", async () => {
     await projectRegistry.initialize();
     await projectRegistry.upsert(

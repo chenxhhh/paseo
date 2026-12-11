@@ -155,9 +155,7 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "waitingOn"
   | "heartbeatCount"
   | "prHint"
-> & {
-  userStatus?: string | null;
-};
+>;
 
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
@@ -281,7 +279,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               hostBadge={hostBadge ?? null}
               prHint={workspace.prHint}
               serviceSummary={serviceSummary}
-              userStatusId={workspace.userStatus}
               labels={labels}
               workspace={workspace}
             />
@@ -488,22 +485,6 @@ function getStatusDotColorStyle(bucket: SidebarStateBucket) {
 }
 
 export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
-  // How far a workspace row sits inside the group header above it — a project row or a
-  // status group header. One step per header above the row, so a row whose header is itself
-  // indented takes `rowIndentedNested` instead. Pinned rows are not grouped and stay flush.
-  //
-  // It is row padding rather than a margin on the list, because the row's hover and selected
-  // backgrounds have to keep spanning the group's full width. Indenting the container instead
-  // pulls the highlight in with the content and the row stops lining up with its header.
-  rowIndented: {
-    paddingLeft: theme.spacing[2] + theme.spacing[2],
-  },
-  // One step further than `rowIndented`: a row inside a worktree or branch group, whose header
-  // is itself a step inside the project row (see `worktreeGroupRow`). Two headers above the
-  // row, two steps.
-  rowIndentedNested: {
-    paddingLeft: theme.spacing[2] + theme.spacing[2] + theme.spacing[2],
-  },
   rowRight: {
     flexDirection: "row",
     alignItems: "flex-start",

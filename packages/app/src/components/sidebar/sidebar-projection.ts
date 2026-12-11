@@ -2,10 +2,6 @@ import type { TFunction } from "i18next";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
-  buildUserStatusGroups,
-  userStatusWorkspaceGroups,
-} from "@/hooks/sidebar-user-status-view-model";
-import {
   splitPinnedSidebarGroups,
   type PinnedSidebarGroups,
   type PinnedSidebarKeys,
@@ -14,9 +10,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
-import { groupProjectWorkspaces } from "@/hooks/sidebar-workspaces-view-model";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
-import type { WorkspaceStatusDefinition } from "@/utils/workspace-statuses";
 import {
   resolveSidebarProjectIconTargets,
   type SidebarProjectIconTarget,
@@ -67,7 +61,6 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
-  statuses: readonly WorkspaceStatusDefinition[];
   t: TFunction;
 }
 
@@ -93,7 +86,6 @@ export function buildSidebarWorkspaceGroups(input: {
   projectNamesByViewKey: Map<string, string>;
   workspaceSort: SidebarSort;
   workspaceSortSupported: boolean;
-  statuses?: readonly WorkspaceStatusDefinition[];
   t: TFunction;
 }): SidebarWorkspaceGroup[] {
   if (input.groupMode === "project") {
@@ -113,7 +105,6 @@ export function buildSidebarShortcutModel(input: {
   groupMode: SidebarGroupMode;
   pinnedGroups: PinnedSidebarGroups;
   workspaceGroups: SidebarWorkspaceGroup[];
-  workspaceEntriesByKey?: ReadonlyMap<string, SidebarWorkspaceEntry>;
   pinnedCollapsed: boolean;
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
@@ -141,7 +132,6 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     groupMode: input.groupMode,
     pinnedGroups: structural.pinnedGroups,
     workspaceGroups,
-    workspaceEntriesByKey: input.workspaceEntriesByKey,
     pinnedCollapsed: input.pinnedCollapsed,
     workspacesCollapsed: input.workspacesCollapsed,
     collapsedProjectKeys: input.collapsedProjectKeys,
@@ -159,7 +149,6 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
 function workspaceSections(
   input: {
     groupMode: SidebarGroupMode;
-    workspaceEntriesByKey?: ReadonlyMap<string, SidebarWorkspaceEntry>;
     collapsedProjectKeys: ReadonlySet<string>;
     collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   },
@@ -167,40 +156,10 @@ function workspaceSections(
   workspaceGroups: SidebarWorkspaceGroup[],
 ): SidebarShortcutSection[] {
   if (input.groupMode === "project") {
-    const entriesByKey = input.workspaceEntriesByKey;
-    if (!entriesByKey || entriesByKey.size === 0) {
-      return pinnedGroups.unpinnedProjects.map((project) => ({
-        workspaces: project.workspaces,
-        collapsed: input.collapsedProjectKeys.has(project.viewKey),
-      }));
-    }
-    const sections: SidebarShortcutSection[] = [];
-    for (const project of pinnedGroups.unpinnedProjects) {
-      const projectCollapsed = input.collapsedProjectKeys.has(project.viewKey);
-      if (projectCollapsed) {
-        sections.push({ workspaces: project.workspaces, collapsed: true });
-        continue;
-      }
-      const grouping = groupProjectWorkspaces({
-        projectViewKey: project.viewKey,
-        workspaces: project.workspaces,
-        workspaceEntriesByKey: entriesByKey,
-      });
-      if (grouping.branchGroups.length === 0 && grouping.worktreeGroups.length === 0) {
-        sections.push({ workspaces: project.workspaces });
-        continue;
-      }
-      if (grouping.ungrouped.length > 0) {
-        sections.push({ workspaces: grouping.ungrouped });
-      }
-      for (const group of [...grouping.branchGroups, ...grouping.worktreeGroups]) {
-        sections.push({
-          workspaces: group.workspaces,
-          collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
-        });
-      }
-    }
-    return sections;
+    return pinnedGroups.unpinnedProjects.map((project) => ({
+      workspaces: project.workspaces,
+      collapsed: input.collapsedProjectKeys.has(project.viewKey),
+    }));
   }
   return workspaceGroups.map((group) => ({
     workspaces: group.rows,
@@ -219,7 +178,6 @@ function buildWorkspaceGroups(
     projectNamesByViewKey: Map<string, string>;
     workspaceSort: SidebarSort;
     workspaceSortSupported: boolean;
-    statuses?: readonly WorkspaceStatusDefinition[];
     t: TFunction;
   },
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
@@ -230,14 +188,6 @@ function buildWorkspaceGroups(
     case "status":
       return statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
-      );
-    case "user-status":
-      return userStatusWorkspaceGroups(
-        buildUserStatusGroups(
-          unpinnedWorkspaces,
-          input.statuses ?? [],
-          input.projectNamesByViewKey,
-        ),
       );
     case "none":
       return unpinnedWorkspaces.length === 0

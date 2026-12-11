@@ -24,7 +24,6 @@ import {
   type SidebarGroupMode,
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { useWorkspaceStatusStore } from "@/stores/workspace-status-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import {
   buildSidebarShortcutModel,
@@ -113,27 +112,6 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
   }
 }
 
-function areGroupingEntriesEqual(
-  left: ReadonlyMap<string, SidebarWorkspaceEntry>,
-  right: ReadonlyMap<string, SidebarWorkspaceEntry>,
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [key, leftEntry] of left) {
-    const rightEntry = right.get(key);
-    if (
-      !rightEntry ||
-      leftEntry.workspaceKind !== rightEntry.workspaceKind ||
-      leftEntry.workspaceDirectory !== rightEntry.workspaceDirectory ||
-      leftEntry.workspaceDirectoryLabel !== rightEntry.workspaceDirectoryLabel ||
-      leftEntry.projectRootPath !== rightEntry.projectRootPath ||
-      leftEntry.currentBranch !== rightEntry.currentBranch
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function areStringSetsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left.size !== right.size) return false;
   for (const key of left) {
@@ -166,9 +144,7 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
   collapsedProjectKeys: ReadonlySet<string>;
-  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   toggleProjectCollapsed: (projectViewKey: string) => void;
-  toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   shortcutModel: SidebarShortcutModel;
 }
 
@@ -210,12 +186,8 @@ export function SidebarModelProvider({
     (state) => state.collapsedWorkspaces,
   );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
-  const workspaceStatuses = useWorkspaceStatusStore((state) => state.statuses);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
-  );
-  const toggleWorkspaceGroupCollapsed = useSidebarCollapsedSectionsStore(
-    (state) => state.toggleWorkspaceGroupCollapsed,
   );
   const availableLabelNames = useMemo(
     () => labelHosts.flatMap((host) => host.labels.map((label) => label.name)),
@@ -310,19 +282,6 @@ export function SidebarModelProvider({
   // status updates must not rebuild workspaceGroups or shortcutModel in project mode.
   const dynamicEntriesByKey =
     groupMode === "project" ? EMPTY_WORKSPACE_ENTRIES : filteredWorkspaceEntriesByKey;
-  const projectGroupingEntriesRef =
-    useRef<ReadonlyMap<string, SidebarWorkspaceEntry>>(EMPTY_WORKSPACE_ENTRIES);
-  const projectGroupingEntriesByKey = useMemo(() => {
-    if (groupMode !== "project") {
-      projectGroupingEntriesRef.current = EMPTY_WORKSPACE_ENTRIES;
-      return EMPTY_WORKSPACE_ENTRIES;
-    }
-    if (areGroupingEntriesEqual(projectGroupingEntriesRef.current, filteredWorkspaceEntriesByKey)) {
-      return projectGroupingEntriesRef.current;
-    }
-    projectGroupingEntriesRef.current = filteredWorkspaceEntriesByKey;
-    return filteredWorkspaceEntriesByKey;
-  }, [filteredWorkspaceEntriesByKey, groupMode]);
   const workspaceGroups = useMemo(
     () =>
       buildSidebarWorkspaceGroups({
@@ -332,7 +291,6 @@ export function SidebarModelProvider({
         projectNamesByViewKey: list.projectNamesByViewKey,
         workspaceSort,
         workspaceSortSupported: list.workspaceSortSupported,
-        statuses: workspaceStatuses,
         t,
       }),
     [
@@ -343,7 +301,6 @@ export function SidebarModelProvider({
       pinnedKeys,
       t,
       workspaceSort,
-      workspaceStatuses,
     ],
   );
   const shortcutModel = useMemo(
@@ -352,7 +309,6 @@ export function SidebarModelProvider({
         groupMode,
         pinnedGroups: structuralProjection.pinnedGroups,
         workspaceGroups,
-        workspaceEntriesByKey: projectGroupingEntriesByKey,
         pinnedCollapsed,
         workspacesCollapsed,
         collapsedProjectKeys,
@@ -363,7 +319,6 @@ export function SidebarModelProvider({
       collapsedWorkspaceGroupKeys,
       groupMode,
       pinnedCollapsed,
-      projectGroupingEntriesByKey,
       structuralProjection.pinnedGroups,
       workspaceGroups,
       workspacesCollapsed,
@@ -400,14 +355,11 @@ export function SidebarModelProvider({
       projectIconTargets: structuralProjection.projectIconTargets,
       pinnedGroups: structuralProjection.pinnedGroups,
       collapsedProjectKeys,
-      collapsedWorkspaceGroupKeys,
       toggleProjectCollapsed,
-      toggleWorkspaceGroupCollapsed,
       shortcutModel,
     }),
     [
       collapsedProjectKeys,
-      collapsedWorkspaceGroupKeys,
       dynamicEntriesByKey,
       entriesStore,
       filteredProjects,
@@ -417,7 +369,6 @@ export function SidebarModelProvider({
       shortcutModel,
       structuralProjection,
       toggleProjectCollapsed,
-      toggleWorkspaceGroupCollapsed,
       workspaceGroups,
     ],
   );

@@ -1511,7 +1511,7 @@ it("heals cached user_message rows whose stored id collided on a shared provider
   ]);
 });
 
-it("retains workspace metadata and branch across replica-cache reload and invalidates pre-metadata rows", async () => {
+it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
   const checkpoint: DirectoryCheckpoint = {
@@ -1522,7 +1522,6 @@ it("retains workspace metadata and branch across replica-cache reload and invali
   const baseline = directory(checkpoint);
   const withMetadata = normalizeWorkspaceDescriptor({
     ...workspacePayload(),
-    branch: "saved-branch",
     metadata: {
       issues: ["https://github.com/getpaseo/paseo/issues/42"],
       body: "Persisted across app restart",
@@ -1532,9 +1531,16 @@ it("retains workspace metadata and branch across replica-cache reload and invali
   commitDirectory(writer, SERVER_ID, baseline);
   await writer.flush();
 
+  const key = `${SERVER_ID}:workspace:${withMetadata.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  legacyPayload.userStatus = "in-progress";
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
   const restoredDirectory = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restoredDirectory.checkpoint).toEqual(checkpoint);
   const restoredWorkspace = restoredDirectory.workspaces.get(withMetadata.id);
-  expect(restoredWorkspace?.branch).toBe("saved-branch");
+  expect(restoredWorkspace).not.toHaveProperty("userStatus");
   expect(restoredWorkspace?.metadata).toEqual({
     issues: ["https://github.com/getpaseo/paseo/issues/42"],
     body: "Persisted across app restart",
@@ -1552,9 +1558,6 @@ it("retains workspace metadata and branch across replica-cache reload and invali
 
   // Simulate a cached workspace row written before metadata was stored: it must invalidate
   // the workspace cursor so the daemon resends workspaces with their metadata on reconnect.
-  const key = `${SERVER_ID}:workspace:${withMetadata.id}`;
-  const row = storage.rows.get(key)!;
-  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
   delete legacyPayload.metadata;
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 

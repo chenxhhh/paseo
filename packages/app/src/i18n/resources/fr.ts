@@ -1350,39 +1350,6 @@ export const fr: TranslationResources = {
       },
     },
   },
-  workspaceStatus: {
-    moveTitle: "Déplacer vers le statut",
-    clear: "Effacer le statut",
-    updateHost: "Mettez à jour cet hôte pour assigner des statuts.",
-    board: {
-      title: "Tableau des espaces de travail",
-      empty:
-        "Aucun espace de travail pour l’instant. Créez-en un, puis glissez-le dans une colonne.",
-      emptyLane: "Rien pour l’instant",
-      viewStatus: "Par statut",
-      viewProject: "Par projet",
-      searchPlaceholder: "Rechercher des espaces de travail",
-      clearSearch: "Effacer la recherche",
-      columns: "Colonnes",
-      collapseHint: "Afficher en colonne complète",
-      collapseColumn: "Réduire {{name}}",
-      expandColumn: "Développer {{name}}",
-      expandAll: "Tout développer",
-      collapsedRail: "{{count}} pliés",
-    },
-    manage: {
-      title: "Gérer les colonnes",
-      add: "Ajouter une colonne",
-      addTitle: "Nouvelle colonne",
-      namePlaceholder: "Nom de la colonne",
-      renameTitle: "Renommer la colonne",
-      duplicateName: "Une colonne portant ce nom existe déjà",
-      moveLeft: "Déplacer à gauche",
-      moveRight: "Déplacer à droite",
-      remove: "Supprimer la colonne",
-      done: "Terminé",
-    },
-  },
   workspaceLabels: {
     title: "Étiquettes",
     unlabelled: "Sans étiquette",
@@ -1479,7 +1446,6 @@ export const fr: TranslationResources = {
         status: "Statut",
         none: "Aucun",
         labels: "Libellés",
-        userStatus: "Statut du tableau",
       },
       titleSource: {
         label: "Titre",
@@ -1495,7 +1461,6 @@ export const fr: TranslationResources = {
         checks: "Vérifications",
         services: "Services",
         labels: "Libellés",
-        status: "Statut",
         waitingCount: "Nombre en attente",
         heartbeats: "Battements périodiques",
         diff: "Statistiques du diff",
@@ -1562,7 +1527,6 @@ export const fr: TranslationResources = {
     sections: {
       search: "Recherche",
       schedules: "Planifications",
-      board: "Tableau",
     },
     worktreeSetup: {
       title: "Configurer les scripts de worktree",

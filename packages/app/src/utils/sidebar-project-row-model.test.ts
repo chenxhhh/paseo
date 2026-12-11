@@ -23,8 +23,6 @@ function workspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorks
     workspaceKind: "checkout",
     name: "paseo",
     title: null,
-    userStatus: null,
-    activeAgents: [],
     currentBranch: null,
     statusBucket: "done",
     diffStat: null,

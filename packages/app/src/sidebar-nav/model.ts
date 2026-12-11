@@ -3,7 +3,6 @@ import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import KanbanSquare from "lucide-react-native/icons/square-kanban";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import type { PluginSidebarSection } from "@/plugins/types";
 
@@ -20,8 +19,6 @@ export const BUILTIN_SIDEBAR_ITEM_IDS = {
 
 export type BuiltinSidebarItemId<Section extends SidebarSection = SidebarSection> =
   (typeof BUILTIN_SIDEBAR_ITEM_IDS)[Section][number];
-
-type SidebarNavLabelIconId = BuiltinSidebarItemId | "board";
 
 /** Persisted shape. Array order is the display order. */
 export interface SidebarNavPreference {
@@ -47,28 +44,26 @@ export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
   | BuiltinSidebarNavItem<Section>
   | PluginSidebarNavItem;
 
-const BUILTIN_LABEL_KEYS: Record<SidebarNavLabelIconId, string> = {
+const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
   search: "sidebar.sections.search",
   schedules: "sidebar.sections.schedules",
-  board: "sidebar.sections.board",
   usage: "sidebar.footer.usage",
 };
 
-export function builtinSidebarNavLabelKey(id: SidebarNavLabelIconId): string {
+export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
   return BUILTIN_LABEL_KEYS[id];
 }
 
 /** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
-const BUILTIN_ICONS: Record<SidebarNavLabelIconId, LucideIcon> = {
+const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
   "new-workspace": Plus,
   search: Search,
   schedules: CalendarClock,
-  board: KanbanSquare,
   usage: CircleGauge,
 };
 
-export function builtinSidebarNavIcon(id: SidebarNavLabelIconId): LucideIcon {
+export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
   return BUILTIN_ICONS[id];
 }
 
@@ -166,7 +161,6 @@ function toPreferences(
   const seenPrevious = new Set<string>();
 
   for (const preference of previous) {
-    if (preference.key === "board") continue;
     if (seenPrevious.has(preference.key)) continue;
     seenPrevious.add(preference.key);
 

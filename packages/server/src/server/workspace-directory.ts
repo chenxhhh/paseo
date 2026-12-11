@@ -1489,8 +1489,6 @@ function resolveOptionalWorkspaceDescriptorFields(input: {
     ...(branch !== undefined ? { branch } : {}),
     ...(workspace.baseBranch !== undefined ? { baseBranch: workspace.baseBranch } : {}),
     ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
-    // COMPAT(workspaceUserStatus): omitted when null so old clients keep parsing.
-    ...(workspace.userStatus ? { userStatus: workspace.userStatus } : {}),
     ...(workspace.updatedAt ? { updatedAt: workspace.updatedAt } : {}),
     ...(project !== undefined ? { project } : {}),
   };

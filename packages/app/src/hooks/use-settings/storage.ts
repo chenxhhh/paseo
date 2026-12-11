@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_SIDEBAR_ROW_ITEMS,
   isChecksHiddenByLegacyRowItem,
+  parseSidebarRowItems,
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
 import {
@@ -222,7 +223,6 @@ const SidebarRowItemsSchema = z
     changeRequest: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.changeRequest),
     services: z.boolean().optional().catch(undefined),
     labels: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.labels),
-    status: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.status),
     waitingCount: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.waitingCount),
     heartbeats: z.boolean().catch(DEFAULT_SIDEBAR_ROW_ITEMS.heartbeats),
     // COMPAT(sidebarRowItemsChecks): migrated in v0.3.0, remove after 2027-08-05.
@@ -509,12 +509,14 @@ export function normalizeAppSettings(value: unknown): AppSettings {
     compactToolCalls: _compactToolCalls,
     toolCallDetailLevel: _toolCallDetailLevel,
     uiFontSize: _uiFontSize,
+    sidebarRowItems,
     // Entries arrive untyped from storage; revalidate them instead of trusting the blob.
     quickCommands: rawQuickCommands,
     ...settings
   } = StoredAppSettingsSchema.parse(value);
   return {
     ...settings,
+    sidebarRowItems: parseSidebarRowItems(sidebarRowItems),
     quickCommands: normalizeQuickCommands(rawQuickCommands ?? []),
   };
 }

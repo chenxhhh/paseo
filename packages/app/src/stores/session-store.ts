@@ -59,10 +59,6 @@ import {
   type WorkspaceAgentActivity,
 } from "@/utils/workspace-agent-activity";
 import {
-  buildWorkspaceAgentRowsIndex,
-  type WorkspaceAgentRowSummary,
-} from "@/utils/workspace-agent-rows";
-import {
   resolveTimelineTurnPresentation,
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
@@ -145,8 +141,6 @@ export interface WorkspaceDescriptor {
   title?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
-  // COMPAT(workspaceUserStatus): old daemons omit the assignment.
-  userStatus?: string | null;
   metadata?: Record<string, JsonValue>;
   status: WorkspaceDescriptorPayload["status"];
   statusEnteredAt: Date | null;
@@ -157,7 +151,6 @@ export interface WorkspaceDescriptor {
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
-  branch?: WorkspaceDescriptorPayload["branch"];
   gitRuntime?: WorkspaceDescriptorPayload["gitRuntime"];
   githubRuntime?: WorkspaceDescriptorPayload["githubRuntime"];
   forge?: WorkspaceDescriptorPayload["forge"];
@@ -199,8 +192,6 @@ export function normalizeWorkspaceDescriptor(
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
-    // COMPAT(workspaceUserStatus): old daemons omit the assignment.
-    userStatus: payload.userStatus ?? null,
     metadata: payload.metadata ?? {},
     status: payload.status,
     statusEnteredAt,
@@ -209,7 +200,6 @@ export function normalizeWorkspaceDescriptor(
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
-    branch: payload.branch,
     gitRuntime: payload.gitRuntime,
     githubRuntime: payload.githubRuntime,
     forge: payload.forge,
@@ -726,8 +716,6 @@ export interface SessionState {
   // Agents
   agents: Map<string, Agent>;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
-  /** Root agents worth a row under a workspace, keyed by workspace id. */
-  workspaceAgentRows: ReadonlyMap<string, readonly WorkspaceAgentRowSummary[]>;
   agentDetails: Map<string, Agent>;
   // Pending optimistic projections layered onto `agents` / `agentDetails`.
   // `agentOverlayBases` keeps the un-overlaid remote snapshot only for overlaid ids.
@@ -984,7 +972,6 @@ function createInitialSessionState(
     initializingAgents: new Map(),
     agents: new Map(),
     workspaceAgentActivity: new Map(),
-    workspaceAgentRows: new Map(),
     agentDetails: new Map(),
     agentOverlays: new Map(),
     agentOverlayBases: new Map(),
@@ -1975,10 +1962,6 @@ export const useSessionStore = create<SessionStore>()(
                   projected.agents,
                   session.workspaceAgentActivity,
                 ),
-                workspaceAgentRows: buildWorkspaceAgentRowsIndex(
-                  projected.agents,
-                  session.workspaceAgentRows,
-                ),
               },
             },
           };
@@ -2074,10 +2057,6 @@ export const useSessionStore = create<SessionStore>()(
                               nextMap,
                               session.workspaceAgentActivity,
                             ),
-                      workspaceAgentRows:
-                        nextMap === session.agents
-                          ? session.workspaceAgentRows
-                          : buildWorkspaceAgentRowsIndex(nextMap, session.workspaceAgentRows),
                     }
                   : { agentDetails: nextMap }),
               },

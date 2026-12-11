@@ -30,7 +30,6 @@ export const PROTECTED_ROOT_SCREENS = [
   "open-project",
   "sessions",
   "schedules",
-  "board",
 ] as const;
 
 export const UNPROTECTED_ROOT_SCREENS = [

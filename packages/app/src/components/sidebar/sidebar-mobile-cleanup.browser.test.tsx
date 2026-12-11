@@ -159,9 +159,7 @@ function SidebarListHarness() {
       entriesStore={model.entriesStore}
       workspaceEntriesByKey={model.workspaceEntriesByKey}
       collapsedProjectKeys={model.collapsedProjectKeys}
-      collapsedWorkspaceGroupKeys={model.collapsedWorkspaceGroupKeys}
       onToggleProjectCollapsed={model.toggleProjectCollapsed}
-      onToggleWorktreeGroupCollapsed={model.toggleWorkspaceGroupCollapsed}
       shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
       groupMode={model.groupMode}
     />

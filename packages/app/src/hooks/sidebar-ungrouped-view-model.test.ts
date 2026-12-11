@@ -23,8 +23,6 @@ function ws(
     heartbeatCount: 0,
     createdAt: null,
     lastUserMessageAt: null,
-    userStatus: null,
-    activeAgents: [],
     archivingAt: null,
     diffStat: null,
     prHint: null,

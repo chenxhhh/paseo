@@ -89,7 +89,6 @@ import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/des
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
-  buildBoardRoute,
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
@@ -133,7 +132,6 @@ function DevBuildBadge({ label }: { label: string }) {
 
 interface SidebarLabels {
   addProject: string;
-  board: string;
   hosts: string;
   newWorkspace: string;
   schedules: string;
@@ -205,15 +203,9 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
 
-  const handleBoard = useCallback(() => {
-    closeSidebar();
-    router.push(buildBoardRoute());
-  }, [closeSidebar]);
-
   const labels = useMemo(
     (): SidebarLabels => ({
       addProject: t("sidebar.actions.addProject"),
-      board: t(builtinSidebarNavLabelKey("board")),
       hosts: t("sidebar.actions.hosts"),
       newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
@@ -464,9 +456,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
                 isDocked={isDocked}
                 active={active}
                 closeSidebar={closeSidebar}
-                boardLabel={labels.board}
-                boardActive={pathname === buildBoardRoute()}
-                onOpenBoard={handleBoard}
                 searchLabel={labels.search}
                 newWorkspaceLabel={labels.newWorkspace}
               />
@@ -546,8 +535,6 @@ function SidebarWorkspaceBody({
     pinnedGroups,
     collapsedProjectKeys,
     toggleProjectCollapsed,
-    collapsedWorkspaceGroupKeys,
-    toggleWorkspaceGroupCollapsed,
     groupMode,
     shortcutModel,
   } = useSidebarListModel();
@@ -581,8 +568,6 @@ function SidebarWorkspaceBody({
             leading={leading}
             collapsedProjectKeys={collapsedProjectKeys}
             onToggleProjectCollapsed={toggleProjectCollapsed}
-            collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
-            onToggleWorktreeGroupCollapsed={toggleWorkspaceGroupCollapsed}
             shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
             groupMode={groupMode}
             workspaceGroups={workspaceGroups}
@@ -613,9 +598,6 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   isDocked,
   active,
   closeSidebar,
-  boardLabel,
-  boardActive,
-  onOpenBoard,
   searchLabel,
   newWorkspaceLabel,
 }: {
@@ -623,9 +605,6 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   isDocked: boolean;
   active: boolean;
   closeSidebar: () => void;
-  boardLabel: string;
-  boardActive: boolean;
-  onOpenBoard: () => void;
   searchLabel: string;
   newWorkspaceLabel: string;
 }) {
@@ -637,9 +616,6 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
       isDocked={isDocked}
       active={active}
       closeSidebar={closeSidebar}
-      boardLabel={boardLabel}
-      boardActive={boardActive}
-      onOpenBoard={onOpenBoard}
       searchLabel={searchLabel}
       newWorkspaceLabel={newWorkspaceLabel}
     />
@@ -650,18 +626,12 @@ function DesktopSidebarTopChrome({
   isDocked,
   active,
   closeSidebar,
-  boardLabel,
-  boardActive,
-  onOpenBoard,
   searchLabel,
   newWorkspaceLabel,
 }: {
   isDocked: boolean;
   active: boolean;
   closeSidebar: () => void;
-  boardLabel: string;
-  boardActive: boolean;
-  onOpenBoard: () => void;
   searchLabel: string;
   newWorkspaceLabel: string;
 }) {
@@ -684,13 +654,6 @@ function DesktopSidebarTopChrome({
         <View style={styles.chromeSpacer} />
         {DEV_BUILD_LABEL ? <DevBuildBadge label={DEV_BUILD_LABEL} /> : null}
         <View style={styles.topBarActions}>
-          <TopBarIconButton
-            onPress={onOpenBoard}
-            testID="sidebar-board"
-            label={boardLabel}
-            icon={builtinSidebarNavIcon("board")}
-            active={boardActive}
-          />
           <TopBarIconButton
             onPress={handleSearch}
             testID="sidebar-search"
@@ -717,20 +680,14 @@ function TopBarIconButton({
   label,
   icon,
   shortcutKeys,
-  active,
 }: {
   onPress: () => void;
   testID: string;
   label: string;
   icon: LucideIcon;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
-  active?: boolean;
 }) {
-  const buttonStyle = useIconButtonChromeStyle({ size: "large", active });
-  const accessibilityState = useMemo(
-    () => (active === undefined ? undefined : { selected: active }),
-    [active],
-  );
+  const buttonStyle = useIconButtonChromeStyle({ size: "large" });
   return (
     <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
@@ -741,16 +698,11 @@ function TopBarIconButton({
         accessible
         accessibilityLabel={label}
         accessibilityRole="button"
-        accessibilityState={accessibilityState}
         dataSet={WINDOW_NO_DRAG_DATASET}
         onPress={onPress}
       >
         {({ hovered }) => (
-          <DensityIcon
-            icon={icon}
-            size="md"
-            color={active || hovered ? "foreground" : "foregroundMuted"}
-          />
+          <DensityIcon icon={icon} size="md" color={hovered ? "foreground" : "foregroundMuted"} />
         )}
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8} testID={`${testID}-tooltip`}>

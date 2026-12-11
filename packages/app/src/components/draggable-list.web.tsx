@@ -291,9 +291,10 @@ export function DraggableList<T>({
   );
 
   return (
-    <View style={wrapperStyle} testID={testID}>
+    <View style={wrapperStyle}>
       {scrollEnabled ? (
         <ScrollView
+          testID={testID}
           style={style}
           contentContainerStyle={contentContainerStyle}
           showsVerticalScrollIndicator={showsVerticalScrollIndicator}

@@ -58,8 +58,6 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
     currentBranch: id,
     statusBucket: "done",
     statusEnteredAt: null,
-    userStatus: null,
-    activeAgents: [],
     waitingOn: 0,
     heartbeatCount: 0,
     createdAt: null,

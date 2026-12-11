@@ -8,17 +8,9 @@ export interface WorkspaceAgentActivity {
   enteredAt: Date | null;
 }
 
-export function deriveWorkspaceAgentBucket(agent: Agent): WorkspaceAgentActivity["status"] {
-  let status: Agent["status"] = agent.status === "running" ? "idle" : agent.status;
-  if (agent.turn.phase !== "idle") status = "running";
-  return deriveSidebarStateBucket({
-    status,
-    backgroundWork: agent.backgroundWork,
-    waitingOn: agent.waitingOn,
-    pendingPermissionCount: agent.pendingPermissions.length,
-    requiresAttention: agent.requiresAttention,
-    attentionReason: agent.attentionReason,
-  });
+function workspaceAgentStatus(agent: Agent): Agent["status"] {
+  if (agent.turn.phase !== "idle") return "running";
+  return agent.status === "running" ? "idle" : agent.status;
 }
 
 export function buildWorkspaceAgentActivityIndex(
@@ -46,9 +38,17 @@ export function buildWorkspaceAgentActivityIndex(
     }
     latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
 
+    const status = deriveSidebarStateBucket({
+      status: workspaceAgentStatus(agent),
+      backgroundWork: agent.backgroundWork,
+      waitingOn: agent.waitingOn,
+      pendingPermissionCount: agent.pendingPermissions.length,
+      requiresAttention: agent.requiresAttention,
+      attentionReason: agent.attentionReason,
+    });
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,
-      status: deriveWorkspaceAgentBucket(agent),
+      status,
       enteredAt,
     });
   }

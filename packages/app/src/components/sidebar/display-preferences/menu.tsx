@@ -14,7 +14,6 @@ import Captions from "lucide-react-native/icons/captions";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
-import CircleDot from "lucide-react-native/icons/circle-dot";
 import Clock from "lucide-react-native/icons/clock";
 import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
@@ -28,7 +27,6 @@ import HeartPulse from "lucide-react-native/icons/heart-pulse";
 import Hourglass from "lucide-react-native/icons/hourglass";
 import Server from "lucide-react-native/icons/server";
 import Settings2 from "lucide-react-native/icons/settings-2";
-import KanbanSquare from "lucide-react-native/icons/square-kanban";
 import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
 import {
@@ -110,7 +108,6 @@ type OptionIcon = ComponentType<{
 const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
-  "user-status": withUnistyles(KanbanSquare),
   none: withUnistyles(List),
 };
 
@@ -128,7 +125,6 @@ const ROW_ITEM_ICONS: Record<SidebarRowItem, OptionIcon> = {
   changeRequest: withUnistyles(GitPullRequest),
   services: withUnistyles(Globe),
   labels: withUnistyles(Tag),
-  status: withUnistyles(CircleDot),
   waitingCount: withUnistyles(Hourglass),
   heartbeats: withUnistyles(HeartPulse),
 };
@@ -146,14 +142,13 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "user-status", "none"];
+const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "none"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
-  "user-status": "sidebar.display.grouping.userStatus",
   none: "sidebar.display.grouping.none",
 };
 
@@ -177,7 +172,6 @@ const ROW_ITEM_LABEL_KEYS: Record<SidebarRowItem, string> = {
   changeRequest: "sidebar.display.show.changeRequest",
   services: "sidebar.display.show.services",
   labels: "sidebar.display.show.labels",
-  status: "sidebar.display.show.status",
   waitingCount: "sidebar.display.show.waitingCount",
   heartbeats: "sidebar.display.show.heartbeats",
 };

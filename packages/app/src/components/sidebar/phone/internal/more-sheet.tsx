@@ -34,7 +34,7 @@ import {
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { UsageMoreMenuItem, useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
-import { buildBoardRoute, buildSchedulesRoute } from "@/utils/host-routes";
+import { buildSchedulesRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
 export interface PhoneMoreActions {
@@ -51,9 +51,6 @@ const ThemedEllipsis = withUnistyles(Ellipsis);
 const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
 const schedulesLeading = (
   <DensityIcon icon={builtinSidebarNavIcon("schedules")} size="sm" color="foregroundMuted" />
-);
-const boardLeading = (
-  <DensityIcon icon={builtinSidebarNavIcon("board")} size="sm" color="foregroundMuted" />
 );
 const usageLeading = (
   <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
@@ -96,10 +93,6 @@ export function PhoneMoreSheet({
   const openSchedules = useCallback(() => {
     closeSidebar();
     router.push(buildSchedulesRoute());
-  }, [closeSidebar]);
-  const openBoard = useCallback(() => {
-    closeSidebar();
-    router.push(buildBoardRoute());
   }, [closeSidebar]);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
@@ -154,9 +147,6 @@ export function PhoneMoreSheet({
           onSelect={openSchedules}
         >
           {t(builtinSidebarNavLabelKey("schedules"))}
-        </DropdownMenuItem>
-        <DropdownMenuItem testID="sidebar-board" leading={boardLeading} onSelect={openBoard}>
-          {t(builtinSidebarNavLabelKey("board"))}
         </DropdownMenuItem>
         {pluginItems.length > 0 ? (
           <>

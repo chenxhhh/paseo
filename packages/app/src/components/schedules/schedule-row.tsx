@@ -6,6 +6,7 @@ import Play from "lucide-react-native/icons/play";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useState, type ReactElement } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Pressable,
   Text,
@@ -291,6 +292,7 @@ function RowHistoryButton({
   scheduleId: string;
   onPress: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       // Sit inside the row's Pressable; keep the tap from also opening the editor.
@@ -313,7 +315,7 @@ function RowHistoryButton({
       hitSlop={8}
       style={buttonStyle}
       accessibilityRole={isNative ? "button" : undefined}
-      accessibilityLabel="View run history"
+      accessibilityLabel={t("scheduleRuns.history")}
       testID={`schedule-row-history-${scheduleId}`}
     >
       <ThemedHistory uniProps={historyIconProps} />
@@ -420,6 +422,7 @@ function ScheduleKebabMenu({
 > & {
   canRun: boolean;
 }): ReactElement {
+  const { t } = useTranslation();
   const productName = scheduleProductName(schedule);
   const productNameLower = productName.toLowerCase();
   return (
@@ -447,7 +450,7 @@ function ScheduleKebabMenu({
             onSelect={onViewRuns}
             testID={`schedule-menu-runs-${schedule.id}`}
           >
-            View run history
+            {t("scheduleRuns.history")}
           </DropdownMenuItem>
         ) : null}
         <ScheduleExecutionMenuItems

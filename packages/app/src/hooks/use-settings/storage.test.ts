@@ -107,7 +107,8 @@ describe("loadAppSettingsFromStorage", () => {
       contentFontSize: 16,
       sendBehavior: "future-mode",
       futureSetting: { enabled: true },
-      sidebarRowItems: { host: false, futureRowItem: true },
+      sidebarRowItems: { host: false, futureRowItem: true, status: true },
+      workspaceStatus: { columns: ["in-progress"] },
     };
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
@@ -120,6 +121,7 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.theme).toBe("dark");
     expect(result.sendBehavior).toBe(DEFAULT_CLIENT_SETTINGS.sendBehavior);
     expect(result.sidebarRowItems.host).toBe(false);
+    expect(result.sidebarRowItems).not.toHaveProperty("status");
     // Settings saved before the item existed show the count.
     expect(result.sidebarRowItems.waitingCount).toBe(true);
     expect(result.sidebarRowItems.heartbeats).toBe(true);

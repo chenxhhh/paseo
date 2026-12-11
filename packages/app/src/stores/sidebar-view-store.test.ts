@@ -127,6 +127,16 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("defaults a retired grouping mode without losing other sidebar preferences", () => {
+    expect(
+      migrateSidebarViewState({
+        groupMode: "user-status",
+        hostFilters: ["host-a"],
+        workspaceSort: "manual",
+      }),
+    ).toMatchObject({ groupMode: "project", hostFilters: ["host-a"], workspaceSort: "manual" });
+  });
+
   it("clears only the label facet", () => {
     useSidebarViewStore.setState({
       groupMode: "status",

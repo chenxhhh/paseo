@@ -1278,15 +1278,6 @@ export const WorkspacePinSetRequestSchema = z.object({
   requestId: z.string(),
 });
 
-export const WorkspaceUserStatusSetRequestSchema = z.object({
-  type: z.literal("workspace.user-status.set.request"),
-  workspaceId: z.string(),
-  // The status id from the user's status catalog. Null clears the assignment;
-  // an id the catalog no longer defines resolves to the default status at read time.
-  userStatus: z.string().max(128).nullable(),
-  requestId: z.string(),
-});
-
 export const WorkspaceBaseBranchSetRequestSchema = z.object({
   type: z.literal("workspace.base_branch.set.request"),
   workspaceId: z.string(),
@@ -2694,19 +2685,6 @@ export const WorkspacePinSetResponseSchema = z.object({
   payload: WorkspacePinSetResponsePayloadSchema,
 });
 
-export const WorkspaceUserStatusSetResponsePayloadSchema = z.object({
-  requestId: z.string(),
-  workspaceId: z.string(),
-  accepted: z.boolean(),
-  userStatus: z.string().nullable(),
-  error: z.string().nullable(),
-});
-
-export const WorkspaceUserStatusSetResponseSchema = z.object({
-  type: z.literal("workspace.user-status.set.response"),
-  payload: WorkspaceUserStatusSetResponsePayloadSchema,
-});
-
 export const WorkspaceBaseBranchSetResponseSchema = z.object({
   type: z.literal("workspace.base_branch.set.response"),
   payload: z.object({
@@ -4000,7 +3978,6 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentMetadataUpdateRequestSchema,
   WorkspaceMetadataUpdateRequestSchema,
   WorkspacePinSetRequestSchema,
-  WorkspaceUserStatusSetRequestSchema,
   WorkspaceBaseBranchSetRequestSchema,
   WorkspaceLabelListRequestSchema,
   WorkspaceLabelAssignmentSetRequestSchema,
@@ -4425,8 +4402,6 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
         archivedAgentsFilter: z.boolean().optional(),
         terminalCollection: z.boolean().optional(),
-        // COMPAT(workspaceUserStatus): added in v0.19.x, remove after 2027-08-14.
-        workspaceUserStatus: z.boolean().optional(),
         // COMPAT(workspaceBaseBranch): added after v0.11.2, remove gate after 2027-10-14.
         workspaceBaseBranch: z.boolean().optional(),
         // COMPAT(checkoutWorktreeList): added after v0.16.2, remove gate after 2027-11-19.
@@ -5019,11 +4994,6 @@ export const WorkspaceDescriptorPayloadSchema = z
     pinnedAt: z.string().nullable().optional(),
     // COMPAT(workspaceLabels): added in v0.5.0, remove optional after 2027-08-14.
     labels: z.array(z.string()).optional(),
-    // COMPAT(workspaceUserStatus): added in v0.19.x, remove optional after 2027-08-14.
-    // The user-assigned workflow status (board column). Orthogonal to the derived
-    // `status` bucket below: that one reflects live agent activity, this one is a
-    // label the user placed. Null/absent means unassigned.
-    userStatus: z.string().nullable().optional(),
     metadata: EntityMetadataSchema.optional(),
     // Retained for wire parsing of older daemon descriptors.
     internal: z.boolean().optional(),
@@ -8586,7 +8556,6 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentMetadataUpdateResponseSchema,
   WorkspaceMetadataUpdateResponseSchema,
   WorkspacePinSetResponseSchema,
-  WorkspaceUserStatusSetResponseSchema,
   WorkspaceBaseBranchSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
@@ -8818,10 +8787,6 @@ export type WorkspaceTitleSetResponsePayload = z.infer<
 >;
 export type WorkspacePinSetResponse = z.infer<typeof WorkspacePinSetResponseSchema>;
 export type WorkspacePinSetResponsePayload = z.infer<typeof WorkspacePinSetResponsePayloadSchema>;
-export type WorkspaceUserStatusSetResponse = z.infer<typeof WorkspaceUserStatusSetResponseSchema>;
-export type WorkspaceUserStatusSetResponsePayload = z.infer<
-  typeof WorkspaceUserStatusSetResponsePayloadSchema
->;
 export type WorkspaceRecoveryState = z.infer<typeof WorkspaceRecoveryStateSchema>;
 export type WorkspaceRecoveryInspectResponse = z.infer<
   typeof WorkspaceRecoveryInspectResponseSchema
@@ -9013,7 +8978,6 @@ export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
-export type WorkspaceUserStatusSetRequest = z.infer<typeof WorkspaceUserStatusSetRequestSchema>;
 export type AgentMetadataUpdateRequest = z.infer<typeof AgentMetadataUpdateRequestSchema>;
 export type WorkspaceMetadataUpdateRequest = z.infer<typeof WorkspaceMetadataUpdateRequestSchema>;
 export type AgentMetadataUpdateResponse = z.infer<typeof AgentMetadataUpdateResponseSchema>;

@@ -3,15 +3,14 @@ import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Archive from "lucide-react-native/icons/archive";
+import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import Copy from "lucide-react-native/icons/copy";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import Kanban from "lucide-react-native/icons/kanban";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
-import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Tag from "lucide-react-native/icons/tag";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
@@ -36,7 +35,6 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Shortcut } from "@/components/ui/shortcut";
-import type { MenuPageDefinition } from "@/components/ui/menu";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
@@ -50,7 +48,6 @@ import {
   WORKSPACE_LABEL_PAGE_ID,
   type WorkspaceLabelTarget,
 } from "@/workspace-labels/picker";
-import { useWorkspaceStatusMenuPages, WORKSPACE_STATUS_PAGE_ID } from "@/workspace-status/picker";
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -71,7 +68,6 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
-const ThemedKanban = withUnistyles(Kanban);
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -130,7 +126,6 @@ export interface SidebarWorkspaceMenuProps {
   serverId?: string;
   workspaceId?: string;
   workspaceLabels?: readonly string[];
-  workspaceUserStatus?: string | null;
   onCopyPath?: () => void;
   onCopyBranchName?: () => void;
   onRename?: () => void;
@@ -202,10 +197,6 @@ function SidebarWorkspaceMenuItems({
   );
   const labelLeading = useMemo(
     () => <ThemedTag size={14} uniProps={foregroundMutedColorMapping} />,
-    [],
-  );
-  const statusLeading = useMemo(
-    () => <ThemedKanban size={14} uniProps={foregroundMutedColorMapping} />,
     [],
   );
 
@@ -280,15 +271,6 @@ function SidebarWorkspaceMenuItems({
           {t("workspaceLabels.title")}
         </DropdownMenuSubTrigger>
       ) : null}
-      {serverId && workspaceId ? (
-        <DropdownMenuSubTrigger
-          id={WORKSPACE_STATUS_PAGE_ID}
-          leading={statusLeading}
-          testID={`sidebar-workspace-menu-status-${workspaceKey}`}
-        >
-          {t("workspaceStatus.moveTitle")}
-        </DropdownMenuSubTrigger>
-      ) : null}
       <OpenInFileManagerMenuItem
         serverId={serverId}
         surface={surface}
@@ -327,7 +309,6 @@ export function SidebarWorkspaceMenu({
   serverId,
   workspaceId,
   workspaceLabels,
-  workspaceUserStatus,
   onCopyPath,
   onCopyBranchName,
   onRename,
@@ -351,7 +332,7 @@ export function SidebarWorkspaceMenu({
       serverId && workspaceId ? { serverId, workspaceId, labels: workspaceLabels ?? [] } : null,
     [serverId, workspaceId, workspaceLabels],
   );
-  const pages = useWorkspaceMenuPages(workspaceTarget, workspaceUserStatus ?? null);
+  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -375,7 +356,6 @@ export function SidebarWorkspaceMenu({
           serverId={serverId}
           workspaceId={workspaceId}
           workspaceLabels={workspaceLabels}
-          workspaceUserStatus={workspaceUserStatus}
           onCopyPath={onCopyPath}
           onCopyBranchName={onCopyBranchName}
           onRename={onRename}
@@ -394,18 +374,6 @@ export function SidebarWorkspaceMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/** The label and status sub-pages every workspace menu opens, combined for the surface's `pages`. */
-function useWorkspaceMenuPages(
-  workspaceTarget: WorkspaceLabelTarget | null,
-  workspaceUserStatus: string | null,
-): readonly MenuPageDefinition[] {
-  const labelPages = useWorkspaceLabelMenuPages(workspaceTarget);
-  const statusPages = useWorkspaceStatusMenuPages(
-    workspaceTarget ? { ...workspaceTarget, userStatus: workspaceUserStatus } : null,
-  );
-  return useMemo(() => [...labelPages, ...statusPages], [labelPages, statusPages]);
 }
 
 type ContextTriggerProps = Omit<
@@ -484,7 +452,7 @@ export function SidebarWorkspaceContextMenu({
         : null,
     [finePointer, workspace],
   );
-  const pages = useWorkspaceMenuPages(workspaceTarget, workspace.userStatus ?? null);
+  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
   const checkboxSpaceKeyProps = useMemo(() => {
     if (!isWeb || triggerProps.accessibilityRole !== "checkbox" || !triggerProps.onPress) {
       return {};
@@ -538,7 +506,6 @@ export function SidebarWorkspaceContextMenu({
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
             workspaceLabels={workspace.labels ?? []}
-            workspaceUserStatus={workspace.userStatus}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}
             onRename={onRename}

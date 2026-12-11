@@ -33,7 +33,6 @@ const OFFERED_SORTS: Record<SidebarGroupMode, readonly SidebarSort[]> = {
   project: PROJECT_SORTS,
   // Status grouping has one fixed order, so it offers no choice.
   status: [],
-  "user-status": [],
   none: UNGROUPED_SORTS,
 };
 

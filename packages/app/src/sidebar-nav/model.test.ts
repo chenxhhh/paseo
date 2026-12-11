@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import {
-  builtinSidebarNavIcon,
-  builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   moveSidebarNavItem,
   pluginSidebarNavKey,
@@ -47,12 +45,7 @@ describe("resolveSidebarNavItems", () => {
       { key: kanbanKey, visible: true },
       { key: notesKey, visible: true },
     ]);
-    expect(items.find(({ key }) => key === kanbanKey)).toEqual({
-      kind: "plugin",
-      key: kanbanKey,
-      group: kanban,
-      visible: true,
-    });
+    expect(items[3]).toEqual({ kind: "plugin", key: kanbanKey, group: kanban, visible: true });
     expect(items[0]).toEqual({
       kind: "builtin",
       key: "new-workspace",
@@ -122,26 +115,6 @@ describe("resolveSidebarNavItems for the Usage item", () => {
     expect(resolve([])).toEqual([{ key: "usage", visible: true }]);
     expect(resolve([{ key: "usage", visible: false }])).toEqual([{ key: "usage", visible: false }]);
   });
-});
-
-it("keeps Board metadata and drops the old visibility preference on edits", () => {
-  const previous = [{ key: "board", visible: false }];
-  const items = resolveSidebarNavItems({
-    section: "header",
-    pluginGroups: [kanban],
-    preferences: previous,
-  });
-  const updated = setSidebarNavItemVisible({ items, key: "search", visible: false, previous });
-
-  expect(builtinSidebarNavLabelKey("board")).toBe("sidebar.sections.board");
-  expect(builtinSidebarNavIcon("board")).toBeDefined();
-  expect(items.map(({ key }) => key)).toEqual(["new-workspace", "search", "schedules", kanbanKey]);
-  expect(updated.map(({ key }) => key)).toEqual([
-    "new-workspace",
-    "search",
-    "schedules",
-    kanbanKey,
-  ]);
 });
 
 describe("setSidebarNavItemVisible", () => {

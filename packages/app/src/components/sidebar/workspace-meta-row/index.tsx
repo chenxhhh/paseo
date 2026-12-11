@@ -1,5 +1,5 @@
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -18,7 +18,6 @@ import type { PrHint } from "@/git/pr-hint";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useSidebarMetaPreferences } from "@/components/sidebar/display-preferences/model";
-import { useWorkspaceStatusStore } from "@/stores/workspace-status-store";
 import type { Theme } from "@/styles/theme";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import {
@@ -30,7 +29,6 @@ import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
 import { SIDEBAR_ROW_META_LINE } from "@/components/sidebar/sidebar-metrics";
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
-import type { WorkspaceStatusDefinition } from "@/utils/workspace-statuses";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
 
 export { selectWorkspaceMetaFacts, type WorkspaceMetaFacts } from "./workspace-meta-facts";
@@ -74,7 +72,6 @@ export function WorkspaceMetaRow({
   hostBadge,
   prHint,
   serviceSummary,
-  userStatusId,
   labels = EMPTY_LABELS,
   workspace = null,
 }: {
@@ -83,25 +80,17 @@ export function WorkspaceMetaRow({
   hostBadge: HostBadgeModel | null;
   prHint: PrHint | null;
   serviceSummary: WorkspaceServiceSummary | null;
-  /** The workspace's stored assignment; the catalog resolves it to a chip, or nothing. */
-  userStatusId?: string | null;
   labels?: readonly WorkspaceLabelDefinition[];
   /** The real workspace behind the row; previews leave it out and get no plugin items. */
   workspace?: { serverId: string; workspaceId: string } | null;
 }) {
   const { rowItems, checksDisplay } = useSidebarMetaPreferences();
-  const statuses = useWorkspaceStatusStore((state) => state.statuses);
-  const userStatus = useMemo(
-    () => statuses.find((status) => status.id === userStatusId) ?? null,
-    [statuses, userStatusId],
-  );
   const items = selectMetaRowItems({
     currentBranch,
     projectName,
     hasHostBadge: hostBadge !== null,
     prHint,
     serviceSummary,
-    userStatus,
     labels,
     visible: rowItems,
     checksDisplay,
@@ -181,33 +170,10 @@ function MetaItemNode({
   if (item.kind === "diff") {
     return <DiffItem additions={item.additions} deletions={item.deletions} />;
   }
-  if (item.kind === "userStatus") {
-    return <UserStatusChip status={item.status} leading={leading} />;
-  }
   if (item.kind === "labels") {
     return <LabelsItem labels={item.labels} leading={leading} />;
   }
   return <ServiceItem summary={item.summary} />;
-}
-
-// One chip, the ground the labels use. A status that leads the line hangs left by its own
-// padding for the same reason the label run does — see `LabelsItem`.
-function UserStatusChip({
-  status,
-  leading,
-}: {
-  status: WorkspaceStatusDefinition;
-  leading: boolean;
-}) {
-  const chipLabel = useMemo(
-    () => ({ name: status.label, color: status.color }),
-    [status.color, status.label],
-  );
-  return (
-    <View style={[styles.labels, leading && styles.labelsLeading]}>
-      <WorkspaceLabelChip label={chipLabel} />
-    </View>
-  );
 }
 
 function IdentityItem({ kind, name }: { kind: "branch" | "project"; name: string }) {

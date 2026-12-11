@@ -106,13 +106,6 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   labels: z.array(z.string()).optional(),
-  // COMPAT(workspaceUserStatus): added in v0.19.x, remove optional parsing after 2027-08-14.
-  // User-assigned workflow status (board column); the catalog itself is client-side.
-  userStatus: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((value) => value ?? null),
   // Plugin-owned data. Paseo stores it and never reads a key.
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   untrustedSource: UntrustedWorkspaceSourceSchema.optional(),
@@ -957,7 +950,6 @@ export function createPersistedWorkspaceRecord(input: {
   autoArchivedChangeRequestUrl?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
-  userStatus?: string | null;
   metadata?: Record<string, JsonValue>;
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
@@ -976,7 +968,6 @@ export function createPersistedWorkspaceRecord(input: {
     archivedAt: input.archivedAt ?? null,
     autoArchivedChangeRequestUrl: input.autoArchivedChangeRequestUrl ?? null,
     pinnedAt: input.pinnedAt ?? null,
-    userStatus: input.userStatus ?? null,
     ...(input.metadata !== undefined
       ? { metadata: applyRecordPatch<JsonValue>({}, input.metadata) }
       : {}),

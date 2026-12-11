@@ -21,9 +21,8 @@ import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-selected-workspace";
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
-import type { WorkspaceStatusDefinition } from "@/utils/workspace-statuses";
-import { statusDotStyle } from "@/utils/workspace-status-colors";
 import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
@@ -55,7 +54,6 @@ import {
   SidebarWorkspaceTrailingActionOverlay,
   SidebarWorkspaceTrailingActionSlot,
 } from "@/components/sidebar/sidebar-workspace-row-content";
-import { WorkspaceAgentRows } from "@/components/sidebar/workspace-agent-rows";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { getStatusDotColor } from "@/utils/status-dot-color";
@@ -624,7 +622,7 @@ function StatusGroupHeader({
         testID={`sidebar-status-group-${group.key}`}
       >
         <View style={styles.statusGroupLeadingVisualSlot}>
-          <StatusGroupIcon leading={leading} />
+          <StatusGroupIcon bucket={leading.bucket} />
         </View>
         <Text style={sidebarGroupStyles.name} numberOfLines={1}>
           {group.label}
@@ -635,11 +633,8 @@ function StatusGroupHeader({
   );
 }
 
-function StatusGroupIcon({ leading }: { leading: NonNullable<SidebarWorkspaceGroup["leading"]> }) {
-  if (leading.kind === "user-status") {
-    return <UserStatusDot color={leading.color} />;
-  }
-  switch (leading.bucket) {
+function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
+  switch (bucket) {
     case "needs_input":
       return <ThemedCircleAlert uniProps={needsInputGroupIconProps} />;
     case "failed":
@@ -654,14 +649,6 @@ function StatusGroupIcon({ leading }: { leading: NonNullable<SidebarWorkspaceGro
     case "done":
       return <ThemedCircleCheck uniProps={mutedGroupIconProps} />;
   }
-}
-
-// A user-status lane leads with its catalog color the way a label chip carries
-// its own hue: something a person chose, not state the workspace reports.
-function UserStatusDot({ color }: { color: WorkspaceStatusDefinition["color"] }) {
-  return (
-    <View style={[styles.userStatusDot, statusDotStyle(color)]} testID="sidebar-user-status-dot" />
-  );
 }
 
 const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
@@ -1120,7 +1107,6 @@ function StatusWorkspaceRowInnerContent({
                   />
                 ) : null}
               </SidebarWorkspaceRowContent>
-              <WorkspaceAgentRows agents={workspace.activeAgents} backdrop={backdrop} />
               {feedback}
             </SidebarWorkspaceContextMenu>
           </View>
@@ -1200,7 +1186,6 @@ function StatusWorkspaceActionSlot({
             workspaceKey={workspace.workspaceKey}
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
-            workspaceUserStatus={workspace.userStatus}
             workspaceLabels={workspace.labels}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}
@@ -1251,11 +1236,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
-  },
-  userStatusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: theme.borderRadius.full,
   },
   workspaceRowContainer: {
     position: "relative",

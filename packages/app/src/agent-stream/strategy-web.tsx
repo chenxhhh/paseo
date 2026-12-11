@@ -728,16 +728,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scheduler.schedule();
   });
 
-  const hasMeasurableScrollContainer = () => {
-    const container = scrollContainerRef.current;
-    return Boolean(
-      container &&
-      (hasLayoutBox(container) || container.offsetWidth !== 0 || container.offsetHeight !== 0),
-    );
-  };
-
   const measureVirtualizedRows = useStableEvent(() => {
-    if (!hasMeasurableScrollContainer()) {
+    const container = scrollContainerRef.current;
+    if (
+      !container ||
+      (!hasLayoutBox(container) && container.offsetWidth === 0 && container.offsetHeight === 0)
+    ) {
       return false;
     }
     let resized = false;
@@ -755,41 +751,17 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     return resized;
   });
 
-  const flushVirtualizedRowMeasurements = useStableEvent(() => {
-    if (!hasMeasurableScrollContainer()) {
-      return false;
-    }
-    const elements = contentRef.current?.querySelectorAll<HTMLElement>(
-      "[data-history-row-id][data-index]",
-    );
-    if (!elements || elements.length === 0) return false;
-    const pendingResizes: Array<{ index: number; height: number }> = [];
-    for (const element of elements) {
-      const index = Number(element.dataset.index);
-      const measurement = rowVirtualizer.measurementsCache[index];
-      if (!measurement || measurement.size === undefined) continue;
-      const height = measureVirtualElement(element, undefined, rowVirtualizer);
-      if (measurement.size === height) continue;
-      pendingResizes.push({ index, height });
-    }
-    if (pendingResizes.length === 0) return false;
-    flushSync(() => {
-      for (const { index, height } of pendingResizes) {
-        rowVirtualizer.resizeItem(index, height);
-      }
-    });
-    return true;
-  });
-
   // Measure the committed DOM rather than queued observer entries: flushSync can
   // also commit an image's pending intrinsic dimensions, invalidating those entries.
   const virtualRowObserver = useMemo(
     () =>
       new ResizeObserver(() => {
         if (!isActiveRef.current) return;
-        flushVirtualizedRowMeasurements();
+        flushSync(() => {
+          measureVirtualizedRows();
+        });
       }),
-    [flushVirtualizedRowMeasurements],
+    [measureVirtualizedRows],
   );
   const measureVirtualizedRowElement = useCallback(
     (node: HTMLDivElement | null) => {
@@ -1350,7 +1322,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       evaluateHistoryStart();
     }
     const observer = new ResizeObserver(() => {
-      flushVirtualizedRowMeasurements();
+      flushSync(() => {
+        measureVirtualizedRows();
+      });
       const nextGeometry = getObservedViewportGeometry(scrollContainer);
       if (pendingResumeGeometryCheckRef.current) {
         pendingResumeGeometryCheckRef.current = false;
@@ -1403,7 +1377,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isHistoryStartSettling,
     forceStickToBottom,
     updateScrollMetrics,
-    flushVirtualizedRowMeasurements,
+    measureVirtualizedRows,
   ]);
 
   useLayoutEffect(() => {

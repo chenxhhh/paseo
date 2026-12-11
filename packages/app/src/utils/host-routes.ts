@@ -412,10 +412,6 @@ export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
 
-export function buildBoardRoute() {
-  return "/board" as const;
-}
-
 interface NewWorkspaceRouteOptions {
   serverId?: string;
   sourceDirectory?: string;

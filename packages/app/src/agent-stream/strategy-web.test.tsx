@@ -42,7 +42,6 @@ function userMessage(index: number): Extract<StreamItem, { kind: "user_message" 
 }
 
 const VIRTUAL_ROW_STYLE = { height: 24 };
-const NOOP_RENDER_CALLBACK = () => {};
 
 function createRenderers(onRowRender: () => void): StreamSegmentRenderers {
   return {
@@ -1685,42 +1684,6 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 2200, behavior: "auto" });
   });
 
-  it("wraps liveAuxiliary in a flex column container so alignSelf:center children stay centered", () => {
-    const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    const input: StreamRenderInput = {
-      agentId: "agent",
-      segments: { historyVirtualized: [], historyMounted: [userMessage(0)], liveHead: [] },
-      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
-      renderers: {
-        ...createRenderers(() => {}),
-        renderLiveAuxiliary: () => <div data-testid="turn-footer" />,
-      },
-      listEmptyComponent: null,
-      viewportRef: React.createRef<StreamViewportHandle>(),
-      routeBottomAnchorRequest: null,
-      isAuthoritativeHistoryReady: true,
-      onNearBottomChange: () => {},
-      onNearHistoryStart: async () => true,
-      isLoadingOlderHistory: false,
-      hasOlderHistory: false,
-      olderHistoryProgressKey: null,
-      scrollEnabled: true,
-      listStyle: null,
-      baseListContentContainerStyle: null,
-      forwardListContentContainerStyle: null,
-      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
-    };
-
-    act(() => root?.render(strategy.render(input)));
-    const footer = container.querySelector<HTMLElement>('[data-testid="turn-footer"]');
-    expect(footer?.parentElement?.style.display).toBe("flex");
-    expect(footer?.parentElement?.style.flexDirection).toBe("column");
-    expect(footer?.parentElement?.style.width).toBe("100%");
-  });
-
   it("renders batched user messages sharing a provider messageId without duplicate React keys", () => {
     const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
     const historyMounted = hydrateStreamState(
@@ -1801,98 +1764,5 @@ describe("createWebStreamStrategy", () => {
         node.getAttribute("data-history-row-id"),
       ),
     ).toEqual(["client-queued-1", "client-direct-2"]);
-  });
-
-  it("skips flushing virtualized row measurements when the scroll container has no layout box", () => {
-    const observed = new Map<
-      Element,
-      { callback: ResizeObserverCallback; observer: ResizeObserver }
-    >();
-    Object.defineProperty(globalThis, "ResizeObserver", {
-      configurable: true,
-      value: class {
-        private readonly callback: ResizeObserverCallback;
-        constructor(callback: ResizeObserverCallback) {
-          this.callback = callback;
-        }
-        observe = vi.fn((target: Element) => {
-          observed.set(target, {
-            callback: this.callback,
-            observer: this as unknown as ResizeObserver,
-          });
-        });
-        unobserve = vi.fn();
-        disconnect = vi.fn();
-      },
-    });
-
-    const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-
-    act(() => {
-      root?.render(
-        strategy.render({
-          agentId: "agent",
-          segments: {
-            historyVirtualized: [userMessage(1)],
-            historyMounted: [],
-            liveHead: [],
-          },
-          boundary: {
-            hasVirtualizedHistory: true,
-            hasMountedHistory: false,
-            hasLiveHead: false,
-          },
-          renderers: createRenderers(NOOP_RENDER_CALLBACK),
-          listEmptyComponent: null,
-          viewportRef: React.createRef<StreamViewportHandle>(),
-          routeBottomAnchorRequest: null,
-          isAuthoritativeHistoryReady: true,
-          onNearBottomChange: () => {},
-          onNearHistoryStart: async () => true,
-          isLoadingOlderHistory: false,
-          hasOlderHistory: false,
-          olderHistoryProgressKey: null,
-          scrollEnabled: true,
-          listStyle: null,
-          baseListContentContainerStyle: null,
-          forwardListContentContainerStyle: null,
-          contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
-        }),
-      );
-    });
-
-    const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
-    const row = container.querySelector('[data-history-row-id="message-1"][data-index]');
-    if (!(scrollContainer instanceof HTMLElement) || !(row instanceof HTMLElement)) {
-      throw new Error("Expected virtualized scroll container and row");
-    }
-    scrollContainer.getClientRects = () => [] as unknown as DOMRectList;
-    scrollContainer.getBoundingClientRect = () =>
-      ({ width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 }) as DOMRect;
-    Object.defineProperty(scrollContainer, "offsetWidth", { configurable: true, value: 0 });
-    Object.defineProperty(scrollContainer, "offsetHeight", { configurable: true, value: 0 });
-
-    const rowHeightSpy = vi.fn(() => 0);
-    Object.defineProperty(row, "offsetHeight", { configurable: true, get: rowHeightSpy });
-    const rowObservation = observed.get(row);
-    if (!rowObservation) {
-      throw new Error("Expected ResizeObserver registration on virtualized row");
-    }
-
-    act(() => {
-      rowObservation.callback(
-        [
-          {
-            target: row,
-            contentRect: row.getBoundingClientRect(),
-          } as unknown as ResizeObserverEntry,
-        ],
-        rowObservation.observer,
-      );
-    });
-    expect(rowHeightSpy).not.toHaveBeenCalled();
   });
 });

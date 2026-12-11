@@ -3052,8 +3052,7 @@ export class Session {
       this.dispatchWorkspaceLabelMessage(msg) ??
       this.dispatchWorkspaceSetupMessage(msg) ??
       this.dispatchMetadataMessage(msg) ??
-      this.dispatchWorkspaceAndProjectMessage(msg) ??
-      this.dispatchWorkspacePropertySetMessage(msg)
+      this.dispatchWorkspaceAndProjectMessage(msg)
     );
   }
 
@@ -3835,21 +3834,6 @@ export class Session {
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
         return this.handleProjectRemoveRequest(msg);
-      default:
-        return undefined;
-    }
-  }
-
-  private dispatchWorkspacePropertySetMessage(
-    msg: SessionInboundMessage,
-  ): Promise<void> | undefined {
-    switch (msg.type) {
-      case "workspace.user-status.set.request":
-        return this.handleWorkspaceUserStatusSetRequest(
-          msg.workspaceId,
-          msg.userStatus,
-          msg.requestId,
-        );
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.pin.set.request":
@@ -4894,64 +4878,6 @@ export class Session {
       });
       emitResponse(false, null, getErrorMessageOr(error, "Failed to pin workspace"));
     }
-  }
-
-  private async handleWorkspaceUserStatusSetRequest(
-    workspaceId: string,
-    userStatus: string | null,
-    requestId: string,
-  ): Promise<void> {
-    const logContext = { workspaceId, userStatus, requestId };
-    this.sessionLogger.info(logContext, "session: workspace.user-status.set.request");
-    const nextUserStatus = userStatus === null ? null : userStatus.trim() || null;
-    const emitResponse = (accepted: boolean, error: string | null) => {
-      this.emit({
-        type: "workspace.user-status.set.response",
-        payload: {
-          requestId,
-          workspaceId,
-          accepted,
-          userStatus: accepted ? nextUserStatus : null,
-          error,
-        },
-      });
-    };
-
-    try {
-      const updatedAt = new Date().toISOString();
-      const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
-        ...existing,
-        userStatus: nextUserStatus,
-        updatedAt,
-      }));
-      if (!updated) {
-        emitResponse(false, "Workspace not found");
-        return;
-      }
-    } catch (error) {
-      this.sessionLogger.error(
-        { ...logContext, err: error },
-        "session: workspace.user-status.set.request error",
-      );
-      this.emit({
-        type: "activity_log",
-        payload: {
-          id: uuidv4(),
-          timestamp: new Date(),
-          type: "error",
-          content: `Failed to set workspace status: ${getErrorMessage(error)}`,
-        },
-      });
-      emitResponse(false, getErrorMessageOr(error, "Failed to set workspace status"));
-      return;
-    }
-    emitResponse(true, null);
-    await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]).catch((error) => {
-      this.sessionLogger.warn(
-        { ...logContext, err: error },
-        "Failed to publish workspace status update",
-      );
-    });
   }
 
   private async handleWorkspaceArchiveListRequest(
@@ -7012,7 +6938,6 @@ export class Session {
       ...(result.workspace.labels && result.workspace.labels.length > 0
         ? { labels: result.workspace.labels }
         : {}),
-      ...(result.workspace.userStatus ? { userStatus: result.workspace.userStatus } : {}),
       metadata: result.workspace.metadata,
       archivingAt: null,
       status: "done",
