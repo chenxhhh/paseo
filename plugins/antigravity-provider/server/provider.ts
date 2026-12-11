@@ -19,6 +19,23 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
+// agy's CLI system prompt tells the model the user is in a terminal without GUI widgets, and
+// Gemini 4 Carbon drops `ask_question` at EOS when preceded by introductory prose ending in a
+// colon (especially after an earlier plain-text question turn). Appending this rule restores
+// reliable `elicitation/create` question cards across both fresh and resumed sessions.
+const askQuestionSystemPrompt = [
+  "Paseo renders the `ask_question` tool as an interactive question card above the chat composer.",
+  "Whenever you ask the user a structured or multiple-choice question (such as during `/grill-me`), you MUST invoke `ask_question`:",
+  "- Emit `ask_question` as a standalone tool call with no preceding assistant text in that model step (if you only have a brief 1-2 sentence acknowledgement, fold it into `question`; if you have a multi-section research report to deliver first, write it to an artifact or keep any pre-tool summary free of a trailing colon, and if a prior step ended without `ask_question`, invoke `ask_question` immediately with empty assistant text).",
+  "- Keep `question` and `options` strings plain (avoid unescaped double quotes or nested code fences inside option strings).",
+  "- Never end a text reply with a trailing colon announcing a question without invoking `ask_question`.",
+].join("\n");
+
+function buildAppendedSystemPrompt(systemPrompt: string | undefined): string {
+  const trimmed = systemPrompt?.trim();
+  return trimmed ? `${trimmed}\n\n${askQuestionSystemPrompt}` : askQuestionSystemPrompt;
+}
+
 // agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
 // ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
 // without the leading newline it only counts when it is the whole message, so quotes stay replies.
@@ -99,10 +116,9 @@ const antigravity: AcpTransformer = {
     const saved = legacySession.safeParse(persistence);
     return {
       sessionId: saved.success ? saved.data.data.conversationId : undefined,
-      metadata:
-        systemPrompt && systemPromptCapability.safeParse(agentMetadata).success
-          ? { antigravity: { systemPrompt: { append: systemPrompt } } }
-          : undefined,
+      metadata: systemPromptCapability.safeParse(agentMetadata).success
+        ? { antigravity: { systemPrompt: { append: buildAppendedSystemPrompt(systemPrompt) } } }
+        : undefined,
     };
   },
   async configure(change, { apply, catalog }) {
