@@ -377,27 +377,6 @@ export async function selectWorkspaceIsolation(
   await option.click();
 }
 
-export async function openExistingWorktreePicker(page: Page): Promise<void> {
-  const trigger = page.getByTestId("new-workspace-worktree-picker-trigger");
-  await expect(trigger).toBeVisible({ timeout: 30_000 });
-  await trigger.click();
-}
-
-export async function selectExistingWorktreeInPicker(
-  page: Page,
-  input: { label: string; inUse?: boolean },
-): Promise<void> {
-  const option = page
-    .locator('[data-testid^="new-workspace-worktree-picker-worktree:"]')
-    .filter({ hasText: input.label })
-    .first();
-  await expect(option).toBeVisible({ timeout: 30_000 });
-  if (input.inUse) {
-    await expect(option).toContainText("in use");
-  }
-  await option.click();
-}
-
 export async function submitNewWorkspaceEmpty(page: Page): Promise<void> {
   const createButton = page
     .getByTestId("message-input-root")

@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunsQueryResult } from "@/hooks/use-schedule-runs";
-import {
-  canRunScheduleNow,
-  navigateToScheduleRunAgent,
-  resolveRunSheetBodyState,
-} from "./schedule-runs-sheet-state";
+import { canRunScheduleNow, resolveSchedule } from "@/schedules/schedule-derivation";
+import { navigateToScheduleRunAgent, resolveRunSheetBodyState } from "./schedule-runs-sheet-state";
 
 const RUN: ScheduleRun = {
   id: "run-1",
@@ -102,10 +99,39 @@ describe("resolveRunSheetBodyState", () => {
 
 describe("canRunScheduleNow", () => {
   it("allows active or paused new-agent schedules and rejects agent-targeted or completed ones", () => {
-    expect(canRunScheduleNow({ status: "active", target: { type: "new-agent" } })).toBe(true);
-    expect(canRunScheduleNow({ status: "paused", target: { type: "new-agent" } })).toBe(true);
-    expect(canRunScheduleNow({ status: "completed", target: { type: "new-agent" } })).toBe(false);
-    expect(canRunScheduleNow({ status: "active", target: { type: "agent" } })).toBe(false);
+    const newAgent = { target: { type: "new-agent" } } as const;
+    expect(canRunScheduleNow(newAgent, "active")).toBe(true);
+    expect(canRunScheduleNow(newAgent, "paused")).toBe(true);
+    expect(canRunScheduleNow(newAgent, "finished")).toBe(false);
+    expect(canRunScheduleNow({ target: { type: "agent" } }, "active")).toBe(false);
+  });
+
+  it("blocks an expired paused schedule before it has any runs", () => {
+    const schedule: ScheduleSummary = {
+      id: "nightly",
+      name: "Nightly",
+      prompt: "Run the task",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/repo" } },
+      status: "paused",
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      pausedAt: "2026-07-01T00:00:00.000Z",
+      expiresAt: "2026-07-02T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      maxRuns: null,
+    };
+    const resolved = resolveSchedule({
+      schedule,
+      serverId: "srv-1",
+      now: Date.parse("2026-08-01T00:00:00.000Z"),
+      agentsByKey: new Map(),
+      projectNameByCwd: new Map(),
+      agentDataLoaded: true,
+    });
+    expect(resolved).toMatchObject({ state: "expired", bucket: "ended" });
+    expect(canRunScheduleNow(schedule, resolved.state)).toBe(false);
   });
 });
 

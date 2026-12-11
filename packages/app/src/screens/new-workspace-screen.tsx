@@ -564,8 +564,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       withInitialAgent: true,
       agent: initialAgent,
       onEvent: (snapshot) => {
-        if (!snapshot.workspace) return;
-        if (navigated) return;
+        if (!snapshot.workspace || navigated) return;
         navigated = true;
         if (!input.isStillOnCreateScreen()) return;
         const workspace = normalizeWorkspaceDescriptor(snapshot.workspace);
@@ -1368,7 +1367,7 @@ export function NewWorkspaceScreen({
         launchTarget,
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,
-        isolation: createsWorktree ? "worktree" : effectiveIsolation,
+        isolation: createsWorktree ? "worktree" : "local",
         project: selectedProject,
         sourceDirectory: workingDirectory,
         checkoutRequest,

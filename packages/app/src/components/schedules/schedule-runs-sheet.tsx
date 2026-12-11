@@ -1,4 +1,6 @@
 import { useRouter, type Href } from "expo-router";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import {
@@ -29,14 +31,13 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
 import { useScheduleRuns } from "@/hooks/use-schedule-runs";
+import { canRunScheduleNow, type ResolvedSchedule } from "@/schedules/schedule-derivation";
 import { density, densityIconProps } from "@/styles/density";
 import { settingsStyles } from "@/styles/settings";
 import { resolveScheduleTitle } from "@/utils/schedule-format";
-import { formatTimeAgo } from "@/utils/time";
 import type { Theme } from "@/styles/theme";
 import type { ScheduleRun, ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import {
-  canRunScheduleNow,
   navigateToScheduleRunAgent,
   resolveRunSheetBodyState,
   type ScheduleRunSheetBodyState,
@@ -47,6 +48,7 @@ import {
   buildScheduleRunDetailMeta,
   buildScheduleRunRowModel,
   filterScheduleRuns,
+  formatScheduleRunAge,
   groupScheduleRunsByDay,
   resolveFilteredEmptyLabel,
   resolveRunsHeaderLabel,
@@ -66,42 +68,36 @@ const externalLinkIconProps = densityIconProps("sm", mutedColorMapping);
 // Copy always uses the untruncated output.
 export const MAX_OUTPUT_CHARS = 50_000;
 
+interface ScheduleRunsSheetRow {
+  schedule: ScheduleSummary & { serverId: string };
+  resolved: Pick<ResolvedSchedule, "state">;
+}
+
 interface ScheduleRunsSheetProps {
-  serverId?: string;
-  schedule?: ScheduleSummary;
-  visible: boolean;
+  row: ScheduleRunsSheetRow | undefined;
   onClose: () => void;
 }
 
-export function ScheduleRunsSheet({
-  serverId,
-  schedule,
-  visible,
-  onClose,
-}: ScheduleRunsSheetProps): ReactElement | null {
-  // Snapshot the props of the last visible open, mirroring ScheduleFormSheet:
-  // the sheet stays mounted across close so the exit animation plays, and the
-  // open props survive even after the screen's state flips back to "closed".
-  const [rendered, setRendered] = useState<{
-    serverId: string;
-    schedule: ScheduleSummary;
-  } | null>(() => (visible && serverId && schedule ? { serverId, schedule } : null));
+export function ScheduleRunsSheet({ row, onClose }: ScheduleRunsSheetProps): ReactElement | null {
+  // Keep the last row mounted for the exit animation.
+  const [lastRow, setLastRow] = useState(row);
 
   useEffect(() => {
-    if (visible && serverId && schedule) {
-      setRendered({ serverId, schedule });
-    }
-  }, [visible, serverId, schedule]);
+    if (row) setLastRow(row);
+  }, [row]);
 
+  const rendered = row ?? lastRow;
   if (!rendered) {
     return null;
   }
 
   return (
     <OpenScheduleRunsSheet
-      serverId={rendered.serverId}
+      key={JSON.stringify([rendered.schedule.serverId, rendered.schedule.id])}
+      serverId={rendered.schedule.serverId}
       schedule={rendered.schedule}
-      visible={visible}
+      canRunNow={Boolean(row) && canRunScheduleNow(rendered.schedule, rendered.resolved.state)}
+      visible={Boolean(row)}
       onClose={onClose}
     />
   );
@@ -110,14 +106,17 @@ export function ScheduleRunsSheet({
 function OpenScheduleRunsSheet({
   serverId,
   schedule,
+  canRunNow,
   visible,
   onClose,
 }: {
   serverId: string;
   schedule: ScheduleSummary;
+  canRunNow: boolean;
   visible: boolean;
   onClose: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const [view, setView] = useState<ScheduleRunsSheetView>({ kind: "list" });
   const [statusFilter, setStatusFilter] = useState<ScheduleRunStatusFilter>("all");
 
@@ -159,9 +158,9 @@ function OpenScheduleRunsSheet({
       return;
     }
     void Clipboard.setStringAsync(output)
-      .then(() => toast.copied("Run output"))
-      .catch(() => toast.error("Copy failed"));
-  }, [detailRun, toast]);
+      .then(() => toast.copied(t("scheduleRuns.output")))
+      .catch(() => toast.error(t("scheduleRuns.copyFailed")));
+  }, [detailRun, t, toast]);
 
   const navRuns = useMemo(
     () => (result.status === "loaded" ? filterScheduleRuns(result.runs, statusFilter) : []),
@@ -197,19 +196,22 @@ function OpenScheduleRunsSheet({
   const now = useMemo(() => Date.now(), [result]);
 
   const header = useMemo<SheetHeader>(() => {
-    const titleText = resolveScheduleTitle(schedule);
+    const titleText = resolveScheduleTitle(schedule, {
+      schedule: t("scheduleRuns.untitledSchedule"),
+      heartbeat: t("scheduleRuns.untitledHeartbeat"),
+    });
     if (view.kind === "detail") {
       return {
-        title: "Run output",
+        title: t("scheduleRuns.output"),
         subtitle: <SheetHeaderSubtitle text={titleText} />,
-        back: { onPress: handleBack, label: "Run history" },
+        back: { onPress: handleBack, label: t("scheduleRuns.history") },
         actions: (
           <View style={styles.detailHeaderActions}>
             {navRuns.length > 1 && currentRunIndex >= 0 ? (
               <View style={styles.runNavGroup}>
                 <SheetHeaderIconButton
                   icon={ChevronLeft}
-                  label="Newer run"
+                  label={t("scheduleRuns.newerRun")}
                   onPress={handlePrevRun}
                   disabled={!prevRunId}
                   testID="schedule-runs-prev"
@@ -219,7 +221,7 @@ function OpenScheduleRunsSheet({
                 >{`${currentRunIndex + 1}/${navRuns.length}`}</Text>
                 <SheetHeaderIconButton
                   icon={ChevronRight}
-                  label="Older run"
+                  label={t("scheduleRuns.olderRun")}
                   onPress={handleNextRun}
                   disabled={!nextRunId}
                   testID="schedule-runs-next"
@@ -228,7 +230,7 @@ function OpenScheduleRunsSheet({
             ) : null}
             <SheetHeaderIconButton
               icon={Copy}
-              label="Copy run output"
+              label={t("scheduleRuns.copyOutput")}
               onPress={handleCopy}
               disabled={!detailRun?.output}
               testID="schedule-runs-copy"
@@ -239,10 +241,10 @@ function OpenScheduleRunsSheet({
     }
     const runsLabel =
       result.status === "loaded" && result.runs.length > 0
-        ? resolveRunsHeaderLabel(result.runs, now)
+        ? resolveRunsHeaderLabel(result.runs, now, t)
         : null;
     return {
-      title: "Run history",
+      title: t("scheduleRuns.history"),
       subtitle: (
         <SheetHeaderSubtitle text={runsLabel ? `${titleText} · ${runsLabel}` : titleText} />
       ),
@@ -260,6 +262,7 @@ function OpenScheduleRunsSheet({
     prevRunId,
     result,
     schedule,
+    t,
     view.kind,
   ]);
 
@@ -270,18 +273,18 @@ function OpenScheduleRunsSheet({
   // shared "schedules" key), so the new run appears without extra wiring.
   const mutations = useScheduleMutations({ serverId });
   const [runNowPending, setRunNowPending] = useState(false);
-  const canRunNow = canRunScheduleNow(schedule) && !runNowPending;
   const handleRunNow = useCallback(() => {
+    if (!canRunNow || runNowPending) return;
     setRunNowPending(true);
     mutations
       .runScheduleNow(schedule.id)
       .catch((error) => {
-        toast.error(error instanceof Error ? error.message : "Failed to run schedule");
+        toast.error(error instanceof Error ? error.message : t("scheduleRuns.runFailed"));
       })
       .finally(() => {
         setRunNowPending(false);
       });
-  }, [mutations, schedule.id, toast]);
+  }, [canRunNow, mutations, runNowPending, schedule.id, t, toast]);
 
   return (
     <AdaptiveModalSheet
@@ -343,13 +346,16 @@ function ScheduleRunsSheetBody({
   onRetry: () => void;
   retrying: boolean;
 }): ReactElement {
+  const { t } = useTranslation();
   // detail-missing is transient: the sheet effect flips the view back to the
   // list immediately, so render the same sized container to avoid layout jump.
   if (state.kind === "loading" || state.kind === "detail-missing") {
     return (
       <View style={styles.centered}>
         <LoadingSpinner size="large" color={styles.spinner.color} />
-        {reconnecting ? <Text style={styles.mutedHint}>Reconnecting…</Text> : null}
+        {reconnecting ? (
+          <Text style={styles.mutedHint}>{t("scheduleRuns.reconnecting")}</Text>
+        ) : null}
       </View>
     );
   }
@@ -359,7 +365,7 @@ function ScheduleRunsSheetBody({
       <View style={styles.centered}>
         <Text style={styles.errorText}>{state.error.message}</Text>
         <Button variant="ghost" onPress={onRetry} disabled={retrying} testID="schedule-runs-retry">
-          Try again
+          {t("scheduleRuns.retry")}
         </Button>
       </View>
     );
@@ -368,7 +374,7 @@ function ScheduleRunsSheetBody({
   if (state.kind === "empty") {
     return (
       <View style={styles.centered}>
-        <Text style={styles.emptyText}>No runs yet</Text>
+        <Text style={styles.emptyText}>{t("scheduleRuns.empty")}</Text>
         {canRunNow ? (
           <Button
             variant="ghost"
@@ -376,7 +382,7 @@ function ScheduleRunsSheetBody({
             disabled={runNowPending}
             testID="schedule-runs-empty-run-now"
           >
-            {runNowPending ? "Starting…" : "Run now"}
+            {t(runNowPending ? "scheduleRuns.starting" : "scheduleRuns.runNow")}
           </Button>
         ) : null}
       </View>
@@ -417,8 +423,18 @@ function ScheduleRunsList({
   onOpenRun: (runId: string) => void;
   onClose: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
+  const options = useMemo(
+    () =>
+      RUN_STATUS_FILTER_OPTIONS.map(({ labelKey, value, testID }) => ({
+        value,
+        testID,
+        label: t(labelKey),
+      })),
+    [t],
+  );
   const filtered = useMemo(() => filterScheduleRuns(runs, statusFilter), [runs, statusFilter]);
-  const groups = useMemo(() => groupScheduleRunsByDay(filtered, now), [filtered, now]);
+  const groups = useMemo(() => groupScheduleRunsByDay(filtered, now, t), [filtered, now, t]);
 
   // The filter control always renders in the list view: an empty filtered
   // result swaps the body below it, never the control itself — otherwise a
@@ -429,12 +445,12 @@ function ScheduleRunsList({
         size="sm"
         value={statusFilter}
         onValueChange={onStatusFilterChange}
-        options={RUN_STATUS_FILTER_OPTIONS}
+        options={options}
         testID="schedule-runs-filter"
       />
       {filtered.length === 0 ? (
         <View style={styles.filteredEmpty}>
-          <Text style={styles.emptyText}>{resolveFilteredEmptyLabel(statusFilter)}</Text>
+          <Text style={styles.emptyText}>{resolveFilteredEmptyLabel(statusFilter, t)}</Text>
         </View>
       ) : (
         groups.map((group) => (
@@ -460,17 +476,20 @@ function ScheduleRunsList({
   );
 }
 
-function runBadge(run: ScheduleRun): {
+function runBadge(
+  run: ScheduleRun,
+  t: TFunction,
+): {
   label: string;
   variant: "success" | "error" | "muted";
 } {
   switch (run.status) {
     case "succeeded":
-      return { label: "Succeeded", variant: "success" };
+      return { label: t("scheduleRuns.status.succeeded"), variant: "success" };
     case "failed":
-      return { label: "Failed", variant: "error" };
+      return { label: t("scheduleRuns.status.failed"), variant: "error" };
     case "running":
-      return { label: "Running", variant: "muted" };
+      return { label: t("scheduleRuns.status.running"), variant: "muted" };
   }
 }
 
@@ -497,12 +516,13 @@ function ScheduleRunRow({
   onOpenRun: (runId: string) => void;
   onClose: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const model = useMemo(() => buildScheduleRunRowModel(run, now), [run, now]);
-  const badge = runBadge(run);
+  const model = useMemo(() => buildScheduleRunRowModel(run, now, t), [run, now, t]);
+  const badge = runBadge(run, t);
   const handleOpen = useCallback(() => onOpenRun(run.id), [onOpenRun, run.id]);
 
   const rowStyle = useCallback(
@@ -526,7 +546,9 @@ function ScheduleRunRow({
         style={rowStyle}
         onPress={handleOpen}
         accessibilityRole="button"
-        accessibilityLabel={`Run started ${formatTimeAgo(new Date(run.startedAt), new Date(now))}`}
+        accessibilityLabel={t("scheduleRuns.runStarted", {
+          relative: formatScheduleRunAge(new Date(run.startedAt), now, t),
+        })}
         testID={`schedule-run-${run.id}`}
       >
         <View style={styles.runMain}>
@@ -564,6 +586,7 @@ function OpenRunAgentButton({
   run: ScheduleRun;
   onClose: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const router = useRouter();
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
@@ -587,7 +610,7 @@ function OpenRunAgentButton({
       style={styles.agentButton}
       highlightStyle={styles.agentButtonPressed}
       accessibilityRole={isNative ? "button" : undefined}
-      accessibilityLabel="Open agent"
+      accessibilityLabel={t("scheduleRuns.openAgent")}
       testID={`schedule-run-open-agent-${run.id}`}
     >
       <ThemedExternalLink uniProps={externalLinkIconProps} />
@@ -607,8 +630,9 @@ function RunDetailMetaCard({
   serverId: string;
   onClose: () => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const router = useRouter();
-  const badge = runBadge(run);
+  const badge = runBadge(run, t);
   const handleOpenAgent = useCallback(() => {
     navigateToScheduleRunAgent({
       serverId,
@@ -636,7 +660,10 @@ function RunDetailMetaCard({
             {meta.startedLabel}
           </Text>
           <Text style={styles.cardRowHint} numberOfLines={1}>
-            {`Started ${meta.startedAgoLabel} · ${meta.durationLabel}`}
+            {t("scheduleRuns.startedWithDuration", {
+              relative: meta.startedAgoLabel,
+              duration: meta.durationLabel,
+            })}
           </Text>
         </View>
         <StatusBadge label={badge.label} variant={badge.variant} />
@@ -651,10 +678,10 @@ function RunDetailMetaCard({
           style={agentRowStyle}
           onPress={handleOpenAgent}
           accessibilityRole="button"
-          accessibilityLabel="Open agent"
+          accessibilityLabel={t("scheduleRuns.openAgent")}
           testID="schedule-run-detail-open-agent"
         >
-          <Text style={styles.cardRowTitle}>Open agent</Text>
+          <Text style={styles.cardRowTitle}>{t("scheduleRuns.openAgent")}</Text>
           <ThemedChevronRight size={16} uniProps={mutedColorMapping} />
         </PressHighlight>
       ) : null}
@@ -673,7 +700,8 @@ function ScheduleRunDetail({
   serverId: string;
   onClose: () => void;
 }): ReactElement {
-  const meta = useMemo(() => buildScheduleRunDetailMeta(run, now), [run, now]);
+  const { t } = useTranslation();
+  const meta = useMemo(() => buildScheduleRunDetailMeta(run, now, t), [run, now, t]);
   const output = run.output ?? "";
   const isTruncated = output.length > MAX_OUTPUT_CHARS;
   const displayOutput = isTruncated ? output.slice(0, MAX_OUTPUT_CHARS) : output;
@@ -686,9 +714,11 @@ function ScheduleRunDetail({
       {displayOutput.length > 0 ? (
         <MarkdownRenderer text={displayOutput} compact />
       ) : (
-        <Text style={styles.mutedHint}>No output</Text>
+        <Text style={styles.mutedHint}>{t("scheduleRuns.noOutput")}</Text>
       )}
-      {isTruncated ? <Text style={styles.mutedHint}>…(output truncated)</Text> : null}
+      {isTruncated ? (
+        <Text style={styles.mutedHint}>{t("scheduleRuns.outputTruncated")}</Text>
+      ) : null}
     </View>
   );
 }

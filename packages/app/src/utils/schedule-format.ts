@@ -32,7 +32,10 @@ export function scheduleProductName(schedule: ScheduleSummary): "Heartbeat" | "S
   return schedule.target.type === "agent" ? "Heartbeat" : "Schedule";
 }
 
-export function resolveScheduleTitle(schedule: ScheduleSummary): string {
+export function resolveScheduleTitle(
+  schedule: ScheduleSummary,
+  fallback = { schedule: "Untitled schedule", heartbeat: "Untitled heartbeat" },
+): string {
   const name = schedule.name?.trim();
   if (name) {
     return name;
@@ -47,7 +50,8 @@ export function resolveScheduleTitle(schedule: ScheduleSummary): string {
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.length > 0);
-  return firstPromptLine || `Untitled ${scheduleProductName(schedule).toLowerCase()}`;
+  const untitled = schedule.target.type === "agent" ? fallback.heartbeat : fallback.schedule;
+  return firstPromptLine || untitled;
 }
 
 function pluralize(value: number, noun: string): string {

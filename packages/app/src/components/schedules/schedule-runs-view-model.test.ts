@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
+import { i18n, loadLocale } from "@/i18n/i18next";
 import { formatMessageTimestamp } from "@/utils/time";
 import {
   buildScheduleRunDetailMeta,
@@ -131,8 +132,7 @@ describe("groupScheduleRunsByDay", () => {
 
     const groups = groupScheduleRunsByDay([todayRun, todayEarlier, yesterdayRun, olderRun], NOW_MS);
 
-    // The older-day label uses the runner locale; compute it the same way.
-    const olderLabel = new Date(2026, 7, 15).toLocaleDateString(undefined, {
+    const olderLabel = new Date(2026, 7, 15).toLocaleDateString("en", {
       month: "short",
       day: "numeric",
     });
@@ -229,5 +229,24 @@ describe("resolveRunsHeaderLabel", () => {
   it("uses the singular noun for a single run", () => {
     const runs = [runAt({ id: "a", startedAt: new Date(2026, 7, 23, 12, 0).toISOString() })];
     expect(resolveRunsHeaderLabel(runs, NOW_MS)).toBe("1 run · latest just now");
+  });
+
+  it("localizes elapsed time, late starts, status filters, and history counts", async () => {
+    await loadLocale("fr");
+    const t = i18n.getFixedT("fr");
+    const run = runAt({
+      scheduledFor: new Date(2026, 7, 23, 11, 56).toISOString(),
+      startedAt: new Date(2026, 7, 23, 11, 58).toISOString(),
+      endedAt: null,
+      status: "running",
+    });
+    expect(buildScheduleRunDetailMeta(run, NOW_MS, t)).toMatchObject({
+      startedAgoLabel: "il y a 2m",
+      durationLabel: "En cours · 2m",
+      lateLabel: "Lancée avec 2m de retard",
+    });
+    expect(groupScheduleRunsByDay([run], NOW_MS, t)[0]?.label).toBe("Aujourd’hui");
+    expect(resolveFilteredEmptyLabel("failed", t)).toBe("Aucune exécution en échec");
+    expect(resolveRunsHeaderLabel([run], NOW_MS, t)).toBe("1 exécution · dernière il y a 2m");
   });
 });

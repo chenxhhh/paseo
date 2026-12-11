@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
-import { waitForMetro, warmMetro } from "../e2e/support/global-setup";
+import globalSetup, { waitForMetro, warmMetro } from "../e2e/support/global-setup";
 
 class MetroPort {
   private readonly responses = new Map<string, { status: number; body: string }>();
@@ -11,6 +11,10 @@ class MetroPort {
     readonly port: number,
     private readonly server: Server,
   ) {}
+
+  get url(): URL {
+    return new URL(`http://127.0.0.1:${this.port}`);
+  }
 
   static async listen(): Promise<MetroPort> {
     let endpoint!: MetroPort;
@@ -59,6 +63,8 @@ class MetroPort {
 let endpoint: MetroPort | null = null;
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   await endpoint?.close();
   endpoint = null;
 });
@@ -66,12 +72,12 @@ afterEach(async () => {
 test("Metro readiness rejects another HTTP listener on the selected port", async () => {
   endpoint = await MetroPort.listen();
 
-  await expect(waitForMetro(endpoint.port, { label: "Metro", timeoutMs: 150 })).rejects.toThrow(
+  await expect(waitForMetro(endpoint.url, { label: "Metro", timeoutMs: 150 })).rejects.toThrow(
     "Expected Metro status",
   );
 
   endpoint.serveMetro();
-  await expect(waitForMetro(endpoint.port, { label: "Metro", timeoutMs: 150 })).resolves.toBe(
+  await expect(waitForMetro(endpoint.url, { label: "Metro", timeoutMs: 150 })).resolves.toBe(
     undefined,
   );
 });
@@ -80,7 +86,31 @@ test("Metro warmup compiles the document's same-origin scripts before tests star
   endpoint = await MetroPort.listen();
   endpoint.serveWarmableDocument();
 
-  await warmMetro(endpoint.port);
+  await warmMetro(endpoint.url);
 
   expect(endpoint.requests).toEqual(["/", "/index.bundle"]);
+});
+
+test("Metro setup preserves a remote HTTPS URL and its default port", async () => {
+  const baseUrl = "https://metro.example.test/dev/";
+  vi.stubEnv("E2E_BASE_URL", baseUrl);
+  vi.stubEnv("E2E_METRO_PORT", undefined);
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    requests.push(url.href);
+    switch (url.pathname) {
+      case "/dev/status":
+        return new Response("packager-status:running");
+      case "/dev/":
+        return new Response('<script src="index.bundle?platform=web"></script>');
+      default:
+        return new Response("compiled bundle");
+    }
+  });
+
+  const teardown = await globalSetup();
+  await teardown?.();
+  expect(requests).toEqual([`${baseUrl}status`, baseUrl, `${baseUrl}index.bundle?platform=web`]);
+  expect(process.env.E2E_BASE_URL).toBe(baseUrl);
+  expect(process.env.E2E_METRO_PORT).toBe("443");
 });

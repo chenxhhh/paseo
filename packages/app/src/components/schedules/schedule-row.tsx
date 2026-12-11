@@ -29,7 +29,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
+import { canRunScheduleNow, type ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import {
   formatCadence,
   formatNextRun,
@@ -210,7 +210,7 @@ export function ScheduleRow({
   const title = resolveScheduleTitle(schedule);
   const productName = scheduleProductName(schedule);
   const badge = stateBadge(state);
-  const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
+  const canRun = canRunScheduleNow(schedule, state);
   // Hover-only on desktop; agent-target (heartbeat) schedules have no history entry.
   const canShowHistoryShortcut = !isCompact && isHovered && schedule.target.type !== "agent";
 

@@ -48,10 +48,6 @@ type FormState =
   | { mode: "create" }
   | { mode: "edit"; serverId: string; schedule: ScheduleSummary };
 
-type RunsSheetState =
-  | { mode: "closed" }
-  | { mode: "open"; serverId: string; schedule: ScheduleSummary };
-
 const STATUS_FILTER_OPTIONS: { value: ScheduleBucket; label: string; testID: string }[] = [
   { value: "runnable", label: "Active", testID: "schedules-filter-active" },
   { value: "ended", label: "Ended", testID: "schedules-filter-ended" },
@@ -99,7 +95,9 @@ function SchedulesScreenContent(): ReactElement {
   }, [hosts, runtime, runtimeVersion]);
 
   const [form, setForm] = useState<FormState>({ mode: "closed" });
-  const [runsSheet, setRunsSheet] = useState<RunsSheetState>({ mode: "closed" });
+  const [runSchedule, setRunSchedule] = useState<{ serverId: string; scheduleId: string } | null>(
+    null,
+  );
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [statusFilter, setStatusFilter] = useState<ScheduleBucket>("runnable");
 
@@ -119,9 +117,9 @@ function SchedulesScreenContent(): ReactElement {
   const closeForm = useCallback(() => setForm({ mode: "closed" }), []);
 
   const openRuns = useCallback((schedule: AggregatedSchedule) => {
-    setRunsSheet({ mode: "open", serverId: schedule.serverId, schedule });
+    setRunSchedule({ serverId: schedule.serverId, scheduleId: schedule.id });
   }, []);
-  const closeRuns = useCallback(() => setRunsSheet({ mode: "closed" }), []);
+  const closeRuns = useCallback(() => setRunSchedule(null), []);
 
   const agentsByKey = useMemo(() => {
     const map = new Map<string, ScheduleTargetAgent>();
@@ -153,6 +151,17 @@ function SchedulesScreenContent(): ReactElement {
       }),
     }));
   }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts]);
+
+  const runsSheetRow = runSchedule
+    ? resolvedRows.find(
+        ({ schedule }) =>
+          schedule.serverId === runSchedule.serverId && schedule.id === runSchedule.scheduleId,
+      )
+    : undefined;
+
+  useEffect(() => {
+    if (runSchedule && !runsSheetRow) closeRuns();
+  }, [closeRuns, runSchedule, runsSheetRow]);
 
   const visibleRows = useMemo<ScheduleRowView[]>(() => {
     const singleHost = hosts.length <= 1;
@@ -202,12 +211,7 @@ function SchedulesScreenContent(): ReactElement {
         mode={form.mode === "edit" ? "edit" : "create"}
         schedule={form.mode === "edit" ? form.schedule : undefined}
       />
-      <ScheduleRunsSheet
-        serverId={runsSheet.mode === "open" ? runsSheet.serverId : undefined}
-        schedule={runsSheet.mode === "open" ? runsSheet.schedule : undefined}
-        visible={runsSheet.mode === "open"}
-        onClose={closeRuns}
-      />
+      <ScheduleRunsSheet row={runsSheetRow} onClose={closeRuns} />
     </View>
   );
 }

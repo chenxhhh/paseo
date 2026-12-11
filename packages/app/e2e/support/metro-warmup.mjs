@@ -16,10 +16,9 @@ async function fetchWarm(url) {
   return response.text();
 }
 
-/** @param {number} port */
-export async function warmMetro(port) {
-  const origin = `http://127.0.0.1:${port}`;
-  const documentResponse = await fetch(origin, {
+/** @param {URL} baseUrl */
+export async function warmMetro(baseUrl) {
+  const documentResponse = await fetch(baseUrl, {
     signal: AbortSignal.timeout(COLD_BUNDLE_TIMEOUT_MS),
   });
   if (!documentResponse.ok) {
@@ -33,12 +32,12 @@ export async function warmMetro(port) {
     throw new Error("Metro document warmup found no scripts to compile");
   }
   for (const source of scriptSources) {
-    const scriptUrl = new URL(source, origin);
-    if (scriptUrl.origin !== origin) continue;
+    const scriptUrl = new URL(source, baseUrl);
+    if (scriptUrl.origin !== baseUrl.origin) continue;
     const bundle = await fetchWarm(scriptUrl);
     const chunkPaths = new Set([...bundle.matchAll(LAZY_CHUNK_URL)].map((match) => match[1]));
     for (const chunkPath of chunkPaths) {
-      await fetchWarm(new URL(chunkPath, origin));
+      await fetchWarm(new URL(chunkPath, baseUrl));
     }
   }
 }

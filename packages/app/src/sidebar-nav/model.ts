@@ -14,12 +14,14 @@ export type SidebarSection = PluginSidebarSection;
  * (Add project and the Hosts, Help and support, Settings icons) is fixed.
  */
 export const BUILTIN_SIDEBAR_ITEM_IDS = {
-  header: ["new-workspace", "search", "schedules", "board"],
+  header: ["new-workspace", "search", "schedules"],
   footer: ["usage"],
 } as const satisfies Record<SidebarSection, readonly string[]>;
 
 export type BuiltinSidebarItemId<Section extends SidebarSection = SidebarSection> =
   (typeof BUILTIN_SIDEBAR_ITEM_IDS)[Section][number];
+
+type SidebarNavLabelIconId = BuiltinSidebarItemId | "board";
 
 /** Persisted shape. Array order is the display order. */
 export interface SidebarNavPreference {
@@ -45,7 +47,7 @@ export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
   | BuiltinSidebarNavItem<Section>
   | PluginSidebarNavItem;
 
-const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
+const BUILTIN_LABEL_KEYS: Record<SidebarNavLabelIconId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
   search: "sidebar.sections.search",
   schedules: "sidebar.sections.schedules",
@@ -53,12 +55,12 @@ const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   usage: "sidebar.footer.usage",
 };
 
-export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
+export function builtinSidebarNavLabelKey(id: SidebarNavLabelIconId): string {
   return BUILTIN_LABEL_KEYS[id];
 }
 
 /** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
-const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
+const BUILTIN_ICONS: Record<SidebarNavLabelIconId, LucideIcon> = {
   "new-workspace": Plus,
   search: Search,
   schedules: CalendarClock,
@@ -66,7 +68,7 @@ const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
   usage: CircleGauge,
 };
 
-export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
+export function builtinSidebarNavIcon(id: SidebarNavLabelIconId): LucideIcon {
   return BUILTIN_ICONS[id];
 }
 
@@ -79,7 +81,6 @@ const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
   "new-workspace": "paseo/workspace.new",
   search: "paseo/command-center.toggle",
   schedules: null,
-  board: null,
   usage: null,
 };
 
@@ -165,6 +166,7 @@ function toPreferences(
   const seenPrevious = new Set<string>();
 
   for (const preference of previous) {
+    if (preference.key === "board") continue;
     if (seenPrevious.has(preference.key)) continue;
     seenPrevious.add(preference.key);
 

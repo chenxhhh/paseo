@@ -159,8 +159,9 @@ export async function startIsolatedHostDaemon(
 ): Promise<IsolatedHostDaemon> {
   let port = await getAvailableHostDaemonPort();
 
-  const metroPort = process.env.E2E_METRO_PORT;
-  if (!metroPort) throw new Error("E2E_METRO_PORT is required to start an isolated host daemon");
+  const metroUrl = process.env.E2E_BASE_URL;
+  if (!metroUrl) throw new Error("E2E_BASE_URL is required to start an isolated host daemon");
+  const metroOrigin = new URL(metroUrl).origin;
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
@@ -237,7 +238,7 @@ export async function startIsolatedHostDaemon(
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
-        PASEO_CORS_ORIGINS: `http://localhost:${metroPort}`,
+        PASEO_CORS_ORIGINS: metroOrigin,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         PASEO_NODE_ENV: "development",
         NODE_ENV: "development",

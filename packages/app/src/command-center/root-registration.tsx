@@ -25,12 +25,14 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
+import { builtinSidebarNavIcon } from "@/sidebar-nav";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
+  buildBoardRoute,
   buildNewWorkspaceRoute,
   buildSchedulesRoute,
   buildSettingsRoute,
@@ -68,6 +70,7 @@ const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight, (theme) => ({
 }));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
 const ThemeIcon = getCommandCenterIcon(Palette);
+const BoardIcon = getCommandCenterIcon(builtinSidebarNavIcon("board"));
 
 function PlusIcon({ size }: CommandCenterIconProps) {
   return <ThemedPlus size={size} strokeWidth={2.4} />;
@@ -232,6 +235,24 @@ export function CommandCenterRootActions() {
           title: t("shell.commandCenter.home"),
           sectionTitle: t("shell.commandCenter.actions"),
           icon: HomeIcon,
+        },
+      },
+      {
+        id: "board",
+        group: "actions",
+        groupRank: 0,
+        rank: 4,
+        keywords: ["board", "kanban", "workspace status"],
+        visibility: "always",
+        run: () => {
+          clearCommandCenterFocusRestoreElement();
+          router.push(buildBoardRoute());
+        },
+        presentation: {
+          kind: "action",
+          title: t("sidebar.sections.board"),
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: BoardIcon,
         },
       },
       {

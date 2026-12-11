@@ -503,7 +503,7 @@ test("a Manual drag in a collapsed group keeps the open workspace's saved place"
     );
     await selectWorkspaceSort(page, "Manual");
     const rows = workspaceRows(page, ids);
-    const toggle = compactProjectRows(page, seed).group.getByLabel(/^(Show more|Show less)$/);
+    const toggle = page.getByTestId(`sidebar-project-show-more-${projectKey}`);
     await expectWorkspaceOrder(rows, ids.slice(0, 7));
     await toggle.click();
     await openWorkspaceRow(page, ids[9]!);

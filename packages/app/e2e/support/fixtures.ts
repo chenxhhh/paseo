@@ -25,11 +25,11 @@ interface TrackedProjectPickerFixture extends ProjectPickerFixture {
 // reliably for every test that uses this `test` object.
 const metroTest = base.extend({
   baseURL: async ({}, provide) => {
-    const metroPort = process.env.E2E_METRO_PORT;
-    if (!metroPort) {
-      throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
+    const baseUrl = process.env.E2E_BASE_URL;
+    if (!baseUrl) {
+      throw new Error("E2E_BASE_URL not set - globalSetup must run first");
     }
-    await provide(`http://localhost:${metroPort}`);
+    await provide(baseUrl);
   },
 });
 
@@ -120,13 +120,6 @@ const test = daemonTest.extend<{
   paseoE2ESetup: [
     async ({ page, e2eOnboardingCompleted }, provide, testInfo) => {
       const daemonPort = getE2EDaemonPort();
-      const metroPort = process.env.E2E_METRO_PORT;
-      if (!metroPort) {
-        throw new Error(
-          "E2E_METRO_PORT is not set. Ensure Playwright `globalSetup` starts Metro and exports E2E_METRO_PORT.",
-        );
-      }
-
       // Hard guardrail: never allow tests to hit the developer's default daemon.
       // This blocks both HTTP and WS attempts to :6767 (before any navigation).
       await page.route(/:(6767)\b/, (route) => route.abort());

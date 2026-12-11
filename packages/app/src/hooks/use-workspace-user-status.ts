@@ -21,7 +21,6 @@ const pendingWorkspaceKeys = new Set<string>();
 
 export function useWorkspaceUserStatusController(): {
   setWorkspaceUserStatus: SetWorkspaceUserStatus;
-  isPending: (workspaceKey: string) => boolean;
 } {
   const { t } = useTranslation();
   const toast = useToast();
@@ -62,10 +61,5 @@ export function useWorkspaceUserStatusController(): {
     [mutate],
   );
 
-  const isPending = useCallback(
-    (workspaceKey: string) => pendingWorkspaceKeys.has(workspaceKey),
-    [],
-  );
-
-  return { setWorkspaceUserStatus, isPending };
+  return { setWorkspaceUserStatus };
 }

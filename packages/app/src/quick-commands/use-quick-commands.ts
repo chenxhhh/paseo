@@ -23,14 +23,18 @@ export function useQuickCommands(projectId: string | null) {
 
   const upsert = useCallback(
     (command: QuickCommand) =>
-      updateSettings({ quickCommands: upsertQuickCommand(settings.quickCommands, command) }),
-    [settings.quickCommands, updateSettings],
+      updateSettings((current) => ({
+        quickCommands: upsertQuickCommand(current.quickCommands, command),
+      })),
+    [updateSettings],
   );
 
   const remove = useCallback(
     (id: string) =>
-      updateSettings({ quickCommands: removeQuickCommand(settings.quickCommands, id) }),
-    [settings.quickCommands, updateSettings],
+      updateSettings((current) => ({
+        quickCommands: removeQuickCommand(current.quickCommands, id),
+      })),
+    [updateSettings],
   );
 
   return { commands, allCommands: settings.quickCommands, upsert, remove };

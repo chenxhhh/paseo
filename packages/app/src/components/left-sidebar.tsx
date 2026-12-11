@@ -465,6 +465,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
                 active={active}
                 closeSidebar={closeSidebar}
                 boardLabel={labels.board}
+                boardActive={pathname === buildBoardRoute()}
                 onOpenBoard={handleBoard}
                 searchLabel={labels.search}
                 newWorkspaceLabel={labels.newWorkspace}
@@ -613,6 +614,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   active,
   closeSidebar,
   boardLabel,
+  boardActive,
   onOpenBoard,
   searchLabel,
   newWorkspaceLabel,
@@ -622,6 +624,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   active: boolean;
   closeSidebar: () => void;
   boardLabel: string;
+  boardActive: boolean;
   onOpenBoard: () => void;
   searchLabel: string;
   newWorkspaceLabel: string;
@@ -635,6 +638,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
       active={active}
       closeSidebar={closeSidebar}
       boardLabel={boardLabel}
+      boardActive={boardActive}
       onOpenBoard={onOpenBoard}
       searchLabel={searchLabel}
       newWorkspaceLabel={newWorkspaceLabel}
@@ -647,6 +651,7 @@ function DesktopSidebarTopChrome({
   active,
   closeSidebar,
   boardLabel,
+  boardActive,
   onOpenBoard,
   searchLabel,
   newWorkspaceLabel,
@@ -655,6 +660,7 @@ function DesktopSidebarTopChrome({
   active: boolean;
   closeSidebar: () => void;
   boardLabel: string;
+  boardActive: boolean;
   onOpenBoard: () => void;
   searchLabel: string;
   newWorkspaceLabel: string;
@@ -683,6 +689,7 @@ function DesktopSidebarTopChrome({
             testID="sidebar-board"
             label={boardLabel}
             icon={builtinSidebarNavIcon("board")}
+            active={boardActive}
           />
           <TopBarIconButton
             onPress={handleSearch}
@@ -710,14 +717,20 @@ function TopBarIconButton({
   label,
   icon,
   shortcutKeys,
+  active,
 }: {
   onPress: () => void;
   testID: string;
   label: string;
   icon: LucideIcon;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
+  active?: boolean;
 }) {
-  const buttonStyle = useIconButtonChromeStyle({ size: "large" });
+  const buttonStyle = useIconButtonChromeStyle({ size: "large", active });
+  const accessibilityState = useMemo(
+    () => (active === undefined ? undefined : { selected: active }),
+    [active],
+  );
   return (
     <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
@@ -728,11 +741,16 @@ function TopBarIconButton({
         accessible
         accessibilityLabel={label}
         accessibilityRole="button"
+        accessibilityState={accessibilityState}
         dataSet={WINDOW_NO_DRAG_DATASET}
         onPress={onPress}
       >
         {({ hovered }) => (
-          <DensityIcon icon={icon} size="md" color={hovered ? "foreground" : "foregroundMuted"} />
+          <DensityIcon
+            icon={icon}
+            size="md"
+            color={active || hovered ? "foreground" : "foregroundMuted"}
+          />
         )}
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8} testID={`${testID}-tooltip`}>

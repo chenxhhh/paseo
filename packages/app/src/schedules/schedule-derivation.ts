@@ -99,6 +99,13 @@ export function scheduleBucket(state: ScheduleDerivedState): ScheduleBucket {
   return state === "active" || state === "paused" ? "runnable" : "ended";
 }
 
+export function canRunScheduleNow(
+  schedule: { target: Pick<ScheduleSummary["target"], "type"> },
+  state: ScheduleDerivedState,
+): boolean {
+  return schedule.target.type === "new-agent" && scheduleBucket(state) === "runnable";
+}
+
 export function resolveSchedule(input: ResolveScheduleInput): ResolvedSchedule {
   const state = deriveState(input);
   return {

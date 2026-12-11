@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import {
+  builtinSidebarNavIcon,
+  builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   moveSidebarNavItem,
   pluginSidebarNavKey,
@@ -42,11 +44,15 @@ describe("resolveSidebarNavItems", () => {
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
       { key: "schedules", visible: true },
-      { key: "board", visible: true },
       { key: kanbanKey, visible: true },
       { key: notesKey, visible: true },
     ]);
-    expect(items[4]).toEqual({ kind: "plugin", key: kanbanKey, group: kanban, visible: true });
+    expect(items.find(({ key }) => key === kanbanKey)).toEqual({
+      kind: "plugin",
+      key: kanbanKey,
+      group: kanban,
+      visible: true,
+    });
     expect(items[0]).toEqual({
       kind: "builtin",
       key: "new-workspace",
@@ -71,7 +77,6 @@ describe("resolveSidebarNavItems", () => {
       { key: "schedules", visible: true },
       { key: "new-workspace", visible: false },
       { key: "search", visible: true },
-      { key: "board", visible: true },
       { key: notesKey, visible: true },
     ]);
   });
@@ -88,12 +93,7 @@ describe("resolveSidebarNavItems", () => {
       ],
     });
 
-    expect(items.map((item) => item.key)).toEqual([
-      "schedules",
-      "new-workspace",
-      "search",
-      "board",
-    ]);
+    expect(items.map((item) => item.key)).toEqual(["schedules", "new-workspace", "search"]);
   });
 
   it("lets the first of duplicate keys win", () => {
@@ -110,7 +110,6 @@ describe("resolveSidebarNavItems", () => {
       { key: "schedules", visible: false },
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
-      { key: "board", visible: true },
     ]);
   });
 });
@@ -123,6 +122,26 @@ describe("resolveSidebarNavItems for the Usage item", () => {
     expect(resolve([])).toEqual([{ key: "usage", visible: true }]);
     expect(resolve([{ key: "usage", visible: false }])).toEqual([{ key: "usage", visible: false }]);
   });
+});
+
+it("keeps Board metadata and drops the old visibility preference on edits", () => {
+  const previous = [{ key: "board", visible: false }];
+  const items = resolveSidebarNavItems({
+    section: "header",
+    pluginGroups: [kanban],
+    preferences: previous,
+  });
+  const updated = setSidebarNavItemVisible({ items, key: "search", visible: false, previous });
+
+  expect(builtinSidebarNavLabelKey("board")).toBe("sidebar.sections.board");
+  expect(builtinSidebarNavIcon("board")).toBeDefined();
+  expect(items.map(({ key }) => key)).toEqual(["new-workspace", "search", "schedules", kanbanKey]);
+  expect(updated.map(({ key }) => key)).toEqual([
+    "new-workspace",
+    "search",
+    "schedules",
+    kanbanKey,
+  ]);
 });
 
 describe("setSidebarNavItemVisible", () => {
@@ -139,7 +158,6 @@ describe("setSidebarNavItemVisible", () => {
       { key: "new-workspace", visible: true },
       { key: "search", visible: false },
       { key: "schedules", visible: true },
-      { key: "board", visible: true },
       { key: kanbanKey, visible: true },
     ]);
   });
@@ -162,7 +180,6 @@ describe("setSidebarNavItemVisible", () => {
       { key: "schedules", visible: false },
       { key: "new-workspace", visible: true },
       { key: "search", visible: true },
-      { key: "board", visible: true },
     ]);
   });
 
@@ -186,7 +203,6 @@ describe("setSidebarNavItemVisible", () => {
       { key: notesKey, visible: false },
       { key: "search", visible: false },
       { key: "schedules", visible: true },
-      { key: "board", visible: true },
     ]);
     expect(
       summarize(
@@ -227,7 +243,6 @@ describe("moveSidebarNavItem", () => {
       "search",
       "new-workspace",
       "schedules",
-      "board",
       kanbanKey,
     ]);
   });
@@ -244,9 +259,8 @@ describe("moveSidebarNavItem", () => {
     expect(next.map((preference) => preference.key)).toEqual([
       "new-workspace",
       "search",
-      "board",
-      "schedules",
       kanbanKey,
+      "schedules",
     ]);
   });
 
@@ -309,7 +323,6 @@ describe("moveSidebarNavItem", () => {
       "search",
       kanbanKey,
       "schedules",
-      "board",
     ]);
   });
 
@@ -332,7 +345,6 @@ describe("builtinSidebarNavShortcutAction", () => {
     expect(builtinSidebarNavShortcutAction("new-workspace")).toBe("paseo/workspace.new");
     expect(builtinSidebarNavShortcutAction("search")).toBe("paseo/command-center.toggle");
     expect(builtinSidebarNavShortcutAction("schedules")).toBeNull();
-    expect(builtinSidebarNavShortcutAction("board")).toBeNull();
   });
 });
 

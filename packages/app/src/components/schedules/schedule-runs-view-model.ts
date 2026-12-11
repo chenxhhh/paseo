@@ -1,29 +1,50 @@
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
-import { formatDuration, formatMessageTimestamp, formatTimeAgo } from "@/utils/time";
+import type { TFunction } from "i18next";
+import { i18n } from "@/i18n/i18next";
+import { describeCompactTimeAgo, formatDuration, formatMessageTimestamp } from "@/utils/time";
 
 /** Status filter for the run list; "running" runs only appear under "All". */
 export type ScheduleRunStatusFilter = "all" | "failed" | "succeeded";
 
 export const RUN_STATUS_FILTER_OPTIONS: {
   value: ScheduleRunStatusFilter;
-  label: string;
+  labelKey: string;
   testID: string;
 }[] = [
-  { value: "all", label: "All", testID: "schedule-runs-filter-all" },
-  { value: "failed", label: "Failed", testID: "schedule-runs-filter-failed" },
-  { value: "succeeded", label: "Succeeded", testID: "schedule-runs-filter-succeeded" },
+  { value: "all", labelKey: "scheduleRuns.all", testID: "schedule-runs-filter-all" },
+  {
+    value: "failed",
+    labelKey: "scheduleRuns.status.failed",
+    testID: "schedule-runs-filter-failed",
+  },
+  {
+    value: "succeeded",
+    labelKey: "scheduleRuns.status.succeeded",
+    testID: "schedule-runs-filter-succeeded",
+  },
 ];
 
 /** Empty-state copy when a status filter hides every run. */
-export function resolveFilteredEmptyLabel(filter: ScheduleRunStatusFilter): string {
-  switch (filter) {
-    case "failed":
-      return "No failed runs";
-    case "succeeded":
-      return "No successful runs";
-    case "all":
-      return "No runs";
+export function resolveFilteredEmptyLabel(
+  filter: ScheduleRunStatusFilter,
+  t: TFunction = i18n.t,
+): string {
+  return t(`scheduleRuns.filteredEmpty.${filter}`);
+}
+
+export function formatScheduleRunAge(date: Date, now: number, t: TFunction = i18n.t): string {
+  const age = describeCompactTimeAgo(date, new Date(now));
+  if (age.resolution === "static") {
+    return date.toLocaleDateString(i18n.resolvedLanguage, { month: "short", day: "numeric" });
   }
+  if (age.label === "now") return t("scheduleRuns.justNow");
+  return t("scheduleRuns.ago", { duration: age.label });
+}
+
+function runDurationLabel(run: ScheduleRun, now: number, t: TFunction): string {
+  const started = Date.parse(run.startedAt);
+  if (run.endedAt) return formatDuration(Date.parse(run.endedAt) - started);
+  return t("scheduleRuns.runningWithDuration", { duration: formatDuration(now - started) });
 }
 
 /** Render-ready model for one run row in the list. */
@@ -40,12 +61,14 @@ export interface ScheduleRunRowModel {
   previewIsError: boolean;
 }
 
-export function buildScheduleRunRowModel(run: ScheduleRun, now: number): ScheduleRunRowModel {
+export function buildScheduleRunRowModel(
+  run: ScheduleRun,
+  now: number,
+  t: TFunction = i18n.t,
+): ScheduleRunRowModel {
   const startedMs = Date.parse(run.startedAt);
   const isRunning = run.status === "running";
-  const durationLabel = run.endedAt
-    ? formatDuration(Date.parse(run.endedAt) - startedMs)
-    : `Running · ${formatDuration(now - startedMs)}`;
+  const durationLabel = runDurationLabel(run, now, t);
   const errorText = run.error != null && run.error.trim().length > 0 ? run.error : null;
   const previewSource = errorText ?? run.output ?? "";
 
@@ -79,17 +102,17 @@ function localDayKey(date: Date): string {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
-function dayGroupLabel(day: Date, now: Date): string {
+function dayGroupLabel(day: Date, now: Date, t: TFunction): string {
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (localDayKey(day) === localDayKey(now)) {
-    return "Today";
+    return t("scheduleRuns.today");
   }
   if (localDayKey(day) === localDayKey(yesterday)) {
-    return "Yesterday";
+    return t("scheduleRuns.yesterday");
   }
   const sameYear = day.getFullYear() === now.getFullYear();
-  return day.toLocaleDateString(undefined, {
+  return day.toLocaleDateString(i18n.resolvedLanguage, {
     month: "short",
     day: "numeric",
     ...(sameYear ? null : { year: "numeric" }),
@@ -100,7 +123,11 @@ function dayGroupLabel(day: Date, now: Date): string {
  * Bucket newest-first runs into calendar-day groups, preserving order. Runs are
  * expected pre-sorted (newest first) from useScheduleRuns.
  */
-export function groupScheduleRunsByDay(runs: ScheduleRun[], now: number): ScheduleRunDayGroup[] {
+export function groupScheduleRunsByDay(
+  runs: ScheduleRun[],
+  now: number,
+  t: TFunction = i18n.t,
+): ScheduleRunDayGroup[] {
   const nowDate = new Date(now);
   const groups: ScheduleRunDayGroup[] = [];
   const groupsByDay = new Map<string, ScheduleRunDayGroup>();
@@ -110,7 +137,7 @@ export function groupScheduleRunsByDay(runs: ScheduleRun[], now: number): Schedu
     const key = localDayKey(started);
     let group = groupsByDay.get(key);
     if (!group) {
-      group = { label: dayGroupLabel(started, nowDate), runs: [] };
+      group = { label: dayGroupLabel(started, nowDate, t), runs: [] };
       groupsByDay.set(key, group);
       groups.push(group);
     }
@@ -134,29 +161,41 @@ export interface ScheduleRunDetailMeta {
 
 const LATE_THRESHOLD_MS = 60_000;
 
-export function buildScheduleRunDetailMeta(run: ScheduleRun, now: number): ScheduleRunDetailMeta {
+export function buildScheduleRunDetailMeta(
+  run: ScheduleRun,
+  now: number,
+  t: TFunction = i18n.t,
+): ScheduleRunDetailMeta {
   const startedMs = Date.parse(run.startedAt);
   const scheduledMs = Date.parse(run.scheduledFor);
   const isRunning = run.status === "running";
   const lateMs = startedMs - scheduledMs;
+  const lateLabel =
+    lateMs > LATE_THRESHOLD_MS
+      ? t("scheduleRuns.startedLate", { duration: formatDuration(lateMs) })
+      : null;
 
   return {
     isRunning,
     startedLabel: formatMessageTimestamp(new Date(startedMs), new Date(now)),
-    startedAgoLabel: formatTimeAgo(new Date(startedMs), new Date(now)),
-    durationLabel: run.endedAt
-      ? formatDuration(Date.parse(run.endedAt) - startedMs)
-      : `Running · ${formatDuration(now - startedMs)}`,
-    lateLabel: lateMs > LATE_THRESHOLD_MS ? `Started ${formatDuration(lateMs)} late` : null,
+    startedAgoLabel: formatScheduleRunAge(new Date(startedMs), now, t),
+    durationLabel: runDurationLabel(run, now, t),
+    lateLabel,
   };
 }
 
 /** Header subtitle for the list view: "12 runs · latest 5m ago". */
-export function resolveRunsHeaderLabel(runs: ScheduleRun[], now: number): string {
-  const countLabel = runs.length === 1 ? "1 run" : `${runs.length} runs`;
+export function resolveRunsHeaderLabel(
+  runs: ScheduleRun[],
+  now: number,
+  t: TFunction = i18n.t,
+): string {
   const latestStarted = runs.reduce(
     (latest, run) => Math.max(latest, Date.parse(run.startedAt)),
     Number.NEGATIVE_INFINITY,
   );
-  return `${countLabel} · latest ${formatTimeAgo(new Date(latestStarted), new Date(now))}`;
+  return t("scheduleRuns.count", {
+    count: runs.length,
+    relative: formatScheduleRunAge(new Date(latestStarted), now, t),
+  });
 }
