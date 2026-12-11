@@ -443,6 +443,7 @@ export class TimelineProjection {
   private readonly sourceRanges: { startSeq: number; endSeq: number; rowIndex: number }[] = [];
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
+  private readonly retiredToolCallIds = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
   private activeSegmentStartSeq = 0;
 
@@ -541,7 +542,12 @@ export class TimelineProjection {
     if (row.turnId !== undefined && this.retiredTurnIds.has(row.turnId)) return true;
     const identity = timelineProjectionIdentityKey(row);
     if (identity === null || this.identities.has(identity)) return false;
-    return this.retiredIdentities.has(identity);
+    return (
+      this.retiredIdentities.has(identity) ||
+      (row.turnId === undefined &&
+        row.item.type === "tool_call" &&
+        this.retiredToolCallIds.has(row.item.callId))
+    );
   }
 
   /**
@@ -556,6 +562,7 @@ export class TimelineProjection {
       }
     }
     this.retiredIdentities.clear();
+    this.retiredToolCallIds.clear();
     this.retiredTurnIds.clear();
   }
 
@@ -577,6 +584,7 @@ export class TimelineProjection {
       if (row.item.type === "tool_call") {
         const identity = timelineProjectionIdentityKey(row);
         if (identity !== null) this.retiredIdentities.add(identity);
+        this.retiredToolCallIds.add(row.item.callId);
       }
       if (row.turnId !== undefined && !activeTurnIds.has(row.turnId)) {
         this.retiredTurnIds.add(row.turnId);
