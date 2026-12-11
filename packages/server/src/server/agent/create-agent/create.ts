@@ -3,10 +3,7 @@ import type { AgentPromptSource } from "../agent-messages/index.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
-import {
-  waitForDeferredPaseoWorktree,
-  type CreatePaseoWorktreeInput,
-} from "../../paseo-worktree-service.js";
+import type { CreatePaseoWorktreeInput } from "../../paseo-worktree-service.js";
 import { expandUserPath, resolvePathFromBase } from "../../path-utils.js";
 import { toWorktreeRequestError } from "../../worktree-errors.js";
 import type {
@@ -323,7 +320,6 @@ async function resolveMcpCreateAgent(
     workspaceIntent,
   });
   if (createdWorktree) input.onWorktreeCreated?.(createdWorktree);
-  await waitForDeferredPaseoWorktree(resolvedCwd);
   const intent = await resolveCreateAgentIntent({
     explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
     caller: parentAgent

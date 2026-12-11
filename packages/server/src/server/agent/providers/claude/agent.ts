@@ -3592,34 +3592,8 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
-    const resumedSessionId = this.claudeSessionId;
-    let commands: Awaited<ReturnType<Query["supportedCommands"]>>;
-    try {
-      const q = await this.ensureQuery();
-      commands = await q.supportedCommands();
-    } catch (error) {
-      await this.awaitRecentStderrAfterProcessExit(error);
-      if (
-        resumedSessionId &&
-        (this.claudeSessionId === null ||
-          this.hasMissingResumedConversationError(errorToMessageString(error), resumedSessionId) ||
-          this.hasMissingResumedConversationError(
-            this.getRecentStderrDiagnostic(),
-            resumedSessionId,
-          ))
-      ) {
-        this.logger.warn(
-          { claudeSessionId: resumedSessionId, err: error },
-          "Claude resumed session no longer exists during listCommands; retrying with fresh session",
-        );
-        await this.retireQuery();
-        this.invalidateMissingResumedSession();
-        const freshQuery = await this.ensureQuery();
-        commands = await freshQuery.supportedCommands();
-      } else {
-        throw error;
-      }
-    }
+    const q = await this.ensureQuery();
+    const commands = await q.supportedCommands();
     const commandMap = new Map<string, AgentSlashCommand>();
     for (const cmd of commands) {
       if (isClaudeInternalSlashCommand(cmd.name)) continue;
@@ -5223,16 +5197,13 @@ class ClaudeAgentSession implements AgentSession {
     this.queryRestartNeeded = false;
   }
 
-  private hasMissingResumedConversationError(
-    text: string | undefined,
-    expectedSessionId: string | null = this.claudeSessionId,
-  ): boolean {
-    if (!text || !expectedSessionId) {
+  private hasMissingResumedConversationError(text: string | undefined): boolean {
+    if (!text || !this.claudeSessionId) {
       return false;
     }
     return text
       .split(/\r?\n/)
-      .some((line) => findMissingResumedConversation(line, expectedSessionId));
+      .some((line) => findMissingResumedConversation(line, this.claudeSessionId));
   }
 
   /**

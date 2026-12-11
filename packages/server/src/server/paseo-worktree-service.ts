@@ -14,14 +14,12 @@ import {
   type CreateWorktreeCoreInput,
 } from "./worktree-core.js";
 import {
-  type CreatedWorktree,
   mapWorkspaceRelativeCwdToWorktree,
   rollbackCreatedPaseoWorktree,
   seedPaseoConfigFile,
   validateBranchSlug,
   type WorktreeConfig,
 } from "../utils/worktree.js";
-export { waitForDeferredWorktreePreparation as waitForDeferredPaseoWorktree } from "../utils/worktree.js";
 import { getCurrentBranch, localBranchExists, renameCurrentBranch } from "../utils/checkout-git.js";
 import {
   markPaseoWorktreeFirstAgentBranchAutoNameAttempted,
@@ -44,7 +42,7 @@ export interface CreatePaseoWorktreeInput extends CreateWorktreeCoreInput {
 }
 
 export interface CreatePaseoWorktreeResult {
-  worktree: WorktreeConfig & Pick<CreatedWorktree, "preparation">;
+  worktree: WorktreeConfig;
   intent: WorktreeCreationIntent;
   workspace: PersistedWorkspaceRecord;
   repoRoot: string;
@@ -83,56 +81,33 @@ async function createPaseoWorktreeWithPriority(
   deps: CreatePaseoWorktreeDeps,
 ): Promise<CreatePaseoWorktreeResult> {
   const workspaceCwdPlan = await planWorkspaceCwdForWorktree(input.cwd, deps.workspaceGitService);
-  // Checkout can start immediately. Finalization still waits for workspace registration.
-  let finishDeferredWorktree!: (finalize: () => Promise<void>) => void;
-  let failDeferredWorktree!: (error: unknown) => void;
-  const deferredFinalizer = new Promise<() => Promise<void>>((resolveFinalizer, reject) => {
-    finishDeferredWorktree = resolveFinalizer;
-    failDeferredWorktree = reject;
-  });
-  void deferredFinalizer.catch(() => undefined);
-  const createdWorktree = await createWorktreeCore(input, {
-    ...deps,
-    finalizeDeferredWorktree: async () => (await deferredFinalizer)(),
-  }).catch((error) => {
-    failDeferredWorktree(error);
-    throw error;
-  });
-  const isDeferredPreparation = createdWorktree.worktree.preparation === "pending";
-
+  const createdWorktree = await createWorktreeCore(input, deps);
   try {
+    if (createdWorktree.created) {
+      await deps.lifecycle?.wait("worktree.create.after", {
+        worktree: {
+          path: createdWorktree.worktree.worktreePath,
+          branch: createdWorktree.worktree.branchName,
+          sourceCheckout: workspaceCwdPlan.sourceCheckout,
+          untrusted: Boolean(createdWorktree.untrustedSource),
+        },
+      });
+    }
     await maybeMarkFirstAgentBranchAutoNameEligible({ createdWorktree, input });
     const workspaceCwd = mapWorkspaceRelativeCwdToWorktree({
       relativeWorkspaceCwd: workspaceCwdPlan.relativeWorkspaceCwd,
       targetWorktreePath: createdWorktree.worktree.worktreePath,
     });
-
-    const finalizeWorktreeDirectory = async (): Promise<void> => {
-      if (createdWorktree.created) {
-        await deps.lifecycle?.wait("worktree.create.after", {
-          worktree: {
-            path: createdWorktree.worktree.worktreePath,
-            branch: createdWorktree.worktree.branchName,
-            sourceCheckout: workspaceCwdPlan.sourceCheckout,
-            untrusted: Boolean(createdWorktree.untrustedSource),
-          },
-        });
-      }
-      if (!(await isDirectory(workspaceCwd))) {
-        throw new Error(`Selected project directory is missing from the worktree: ${workspaceCwd}`);
-      }
-      if (createdWorktree.created) {
-        await seedPaseoConfigFile({
-          sourceCwd: workspaceCwdPlan.inputCwd,
-          targetCwd: workspaceCwd,
-        });
-      }
-    };
-
-    if (!isDeferredPreparation) {
-      await finalizeWorktreeDirectory();
+    if (!(await isDirectory(workspaceCwd))) {
+      throw new Error(`Selected project directory is missing from the worktree: ${workspaceCwd}`);
     }
 
+    if (createdWorktree.created) {
+      await seedPaseoConfigFile({
+        sourceCwd: workspaceCwdPlan.inputCwd,
+        targetCwd: workspaceCwd,
+      });
+    }
     const workspace = await deps.workspaceProvisioning.createWorkspaceForWorktree({
       sourceCwd: workspaceCwdPlan.inputCwd,
       projectId: input.projectId,
@@ -153,8 +128,6 @@ async function createPaseoWorktreeWithPriority(
 
     deps.github.invalidate({ cwd: createdWorktree.worktree.worktreePath });
 
-    finishDeferredWorktree(finalizeWorktreeDirectory);
-
     return {
       worktree: createdWorktree.worktree,
       intent: createdWorktree.intent,
@@ -163,7 +136,6 @@ async function createPaseoWorktreeWithPriority(
       created: createdWorktree.created,
     };
   } catch (error) {
-    failDeferredWorktree(error);
     if (!createdWorktree.created) {
       throw error;
     }

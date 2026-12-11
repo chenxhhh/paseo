@@ -1638,4 +1638,64 @@ describe("checkout approval state on open and unarchive", () => {
     });
     expect(fallbackChild.projectId).not.toBe(customProject.projectId);
   });
+
+  test.each(["exact directory", "same checkout"])(
+    "createWorkspaceForWorktree prefers the %s over a caller in the parent directory",
+    async (match) => {
+      const dirs = createCheckoutDirs("source-project-priority");
+      const checkoutRoot = path.join(dirs.sourceCwd, "nested-repo");
+      const sourceCwd = path.join(checkoutRoot, "app");
+      const sourceWorkspaceCwd =
+        match === "exact directory" ? sourceCwd : path.join(checkoutRoot, "lib");
+      mkdirSync(sourceCwd, { recursive: true });
+      mkdirSync(sourceWorkspaceCwd, { recursive: true });
+      gitRoots.add(checkoutRoot);
+      const callerProject = await projectRegistry.getOrCreateActiveByRoot({
+        rootPath: dirs.sourceCwd,
+        kind: "git",
+        displayName: "Caller",
+        timestamp: ARCHIVED_AT,
+      });
+      const sourceProject = await projectRegistry.getOrCreateActiveByRoot({
+        rootPath: checkoutRoot,
+        kind: "git",
+        displayName: "Source",
+        timestamp: ARCHIVED_AT,
+      });
+      const caller = createPersistedWorkspaceRecord({
+        workspaceId: "caller",
+        projectId: callerProject.projectId,
+        cwd: dirs.sourceCwd,
+        kind: "local_checkout",
+        displayName: "Caller",
+        createdAt: ARCHIVED_AT,
+        updatedAt: ARCHIVED_AT,
+      });
+      await workspaceRegistry.upsert(caller);
+      await workspaceRegistry.upsert(
+        createPersistedWorkspaceRecord({
+          workspaceId: "source",
+          projectId: sourceProject.projectId,
+          cwd: sourceWorkspaceCwd,
+          worktreeRoot: checkoutRoot,
+          kind: "worktree",
+          displayName: "Source",
+          createdAt: ARCHIVED_AT,
+          updatedAt: ARCHIVED_AT,
+        }),
+      );
+
+      const created = await provisioning.createWorkspaceForWorktree({
+        sourceCwd,
+        repoRoot: checkoutRoot,
+        cwd: dirs.worktreePath,
+        worktreeRoot: dirs.worktreePath,
+        branch: "new-worktree",
+        baseBranch: "main",
+        title: null,
+        callerWorkspaceId: caller.workspaceId,
+      });
+      expect(created.projectId).toBe(sourceProject.projectId);
+    },
+  );
 });

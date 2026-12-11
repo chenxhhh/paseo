@@ -21,12 +21,6 @@ export const UntrustedWorktreeSourceSchema = z.object({
   headRepository: z.string().min(1),
 });
 
-const DeferredWorktreePreparationSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("pending") }),
-  z.object({ status: z.literal("ready") }),
-  z.object({ status: z.literal("failed"), error: z.string() }),
-]);
-
 // baseRefName is the display name; baseRef is the checkout's current exact base
 // ("refs/remotes/upstream/main"). baseRef is optional because worktrees written before it
 // existed only have the name — there are no migrations, so readers fall back.
@@ -37,7 +31,6 @@ const PaseoWorktreeMetadataV1Schema = z.object({
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
   worktreeManagerPluginId: z.string().min(1).optional(),
   untrustedSource: UntrustedWorktreeSourceSchema.optional(),
-  deferredPreparation: DeferredWorktreePreparationSchema.optional(),
 });
 
 const PaseoWorktreeMetadataV2Schema = z.object({
@@ -47,7 +40,6 @@ const PaseoWorktreeMetadataV2Schema = z.object({
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
   worktreeManagerPluginId: z.string().min(1).optional(),
   untrustedSource: UntrustedWorktreeSourceSchema.optional(),
-  deferredPreparation: DeferredWorktreePreparationSchema.optional(),
   firstAgentBranchAutoName: z
     .discriminatedUnion("status", [
       z.object({
@@ -74,7 +66,6 @@ const PaseoWorktreeMetadataSchema = z.union([
 ]);
 
 export type PaseoWorktreeMetadata = z.infer<typeof PaseoWorktreeMetadataSchema>;
-export type DeferredWorktreePreparation = z.infer<typeof DeferredWorktreePreparationSchema>;
 export type PaseoWorktreeChangeRequestHint = z.infer<typeof ChangeRequestLookupTargetSchema>;
 export type PaseoWorktreeUntrustedSource = z.infer<typeof UntrustedWorktreeSourceSchema>;
 
@@ -266,7 +257,6 @@ export async function writePaseoWorktreeMetadata(
     changeRequestLookupTarget?: PaseoWorktreeChangeRequestHint;
     worktreeManagerPluginId?: string;
     untrustedSource?: PaseoWorktreeUntrustedSource;
-    deferredPreparation?: DeferredWorktreePreparation;
   },
 ): Promise<void> {
   return mutateMetadata(worktreeRoot, async (root) => {
@@ -288,20 +278,8 @@ export async function writePaseoWorktreeMetadata(
         ? { worktreeManagerPluginId: options.worktreeManagerPluginId }
         : {}),
       ...(options.untrustedSource ? { untrustedSource: options.untrustedSource } : {}),
-      ...(options.deferredPreparation ? { deferredPreparation: options.deferredPreparation } : {}),
     };
     await writePaseoWorktreeMetadataFile(root, metadata);
-  });
-}
-
-export async function setDeferredWorktreePreparation(
-  worktreeRoot: string,
-  deferredPreparation: DeferredWorktreePreparation,
-): Promise<void> {
-  await mutateMetadata(worktreeRoot, async (root) => {
-    const current = await readMetadataFile(root);
-    if (!current) throw new Error(`Missing Paseo worktree metadata: ${root}`);
-    await writePaseoWorktreeMetadataFile(root, { ...current, deferredPreparation });
   });
 }
 
@@ -444,11 +422,6 @@ export async function hasPaseoWorktreeMetadata(worktreeRoot: string): Promise<bo
  * cheaply rule out plain directories before running git ownership checks.
  */
 export async function findPaseoWorktreeRootForCwd(cwd: string): Promise<string | null> {
-  const root = await findGitRootForCwd(cwd);
-  return root && (await hasPaseoWorktreeMetadata(root)) ? root : null;
-}
-
-export async function findGitRootForCwd(cwd: string): Promise<string | null> {
   let current = resolve(cwd);
   for (;;) {
     if (
@@ -457,7 +430,7 @@ export async function findGitRootForCwd(cwd: string): Promise<string | null> {
         () => false,
       )
     ) {
-      return current;
+      return (await hasPaseoWorktreeMetadata(current)) ? current : null;
     }
     const parent = dirname(current);
     if (parent === current) {

@@ -29,10 +29,9 @@ import {
   WorktreeSetupError,
 } from "../utils/worktree.js";
 import { toCheckoutError } from "./checkout-git-utils.js";
-import {
-  waitForDeferredPaseoWorktree,
-  type CreatePaseoWorktreeInput,
-  type CreatePaseoWorktreeResult,
+import type {
+  CreatePaseoWorktreeInput,
+  CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
 import type { ArchiveDependencies } from "./workspace-archive-service.js";
 import { toWireError } from "./wire-error.js";
@@ -367,28 +366,18 @@ export async function createPaseoWorktreeWorkflow(
   }
 
   setTimeout(() => {
-    const triggerPostCheckoutWarmup = () => {
-      if (input.firstAgentContext) {
-        dependencies.autoNameWorkspaceBranchForFirstAgent({
-          workspace,
-          firstAgentContext: input.firstAgentContext,
-        });
-      }
-      void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
-        dependencies.sessionLogger.warn(
-          { err: error, workspaceId: workspace.workspaceId },
-          "Failed to warm workspace git data after creating worktree",
-        );
+    if (input.firstAgentContext) {
+      dependencies.autoNameWorkspaceBranchForFirstAgent({
+        workspace,
+        firstAgentContext: input.firstAgentContext,
       });
-    };
-    if (createdWorktree.worktree.preparation === "pending") {
-      void waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath).then(
-        triggerPostCheckoutWarmup,
-        () => undefined,
-      );
-    } else {
-      triggerPostCheckoutWarmup();
     }
+    void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
+      dependencies.sessionLogger.warn(
+        { err: error, workspaceId: workspace.workspaceId },
+        "Failed to warm workspace git data after creating worktree",
+      );
+    });
     const runSetup = (signal: AbortSignal) =>
       runWorktreeSetupInBackground(
         dependencies,
@@ -548,11 +537,6 @@ export async function runWorktreeSetupInBackground(
   try {
     try {
       emitSetupProgress("running", null);
-
-      // A `worktree.checkout: "deferred"` worktree is registered before its files exist. Setup
-      // commands (npm ci, build, codegen) would fail against an empty working tree, so wait for
-      // the background checkout, hooks, subdir verification, and config seeding to land first.
-      await waitForDeferredPaseoWorktree(worktree.worktreePath);
 
       if (!options.shouldBootstrap) {
         emitSetupProgress("completed", null);

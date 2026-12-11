@@ -66,7 +66,6 @@ export interface CreateWorktreeCoreDeps {
     "hasWorktreeManager" | "createWorktree" | "removeWorktree"
   >;
   github: ForgeService;
-  finalizeDeferredWorktree?: () => Promise<void>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot" | "resolveForge">;
 }
 
@@ -182,7 +181,6 @@ async function createWorktreeAtRepositoryRoot(
       preparedBranchOff,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
-      finalizeDeferredWorktree: deps.finalizeDeferredWorktree,
     }));
   if (untrustedSource) {
     await setPaseoWorktreeUntrustedSource(createdWorktree.worktreePath, untrustedSource);

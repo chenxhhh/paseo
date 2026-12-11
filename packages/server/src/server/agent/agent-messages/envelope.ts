@@ -388,9 +388,3 @@ function projectAgentMessage(
 export function formatSystemNotificationPrompt(body: string): string {
   return formatAgentMessage({ id: randomUUID(), source: { kind: "schedule" }, text: body });
 }
-
-/** True when a user_message timeline item carries only daemon/system envelopes, not a human turn. */
-export function isSystemInjectedEnvelope(text: string): boolean {
-  const messages = parseAgentMessages(text);
-  return messages !== null && messages.every((message) => message.source !== null);
-}

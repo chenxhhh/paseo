@@ -411,6 +411,22 @@ export function createWorkspaceProvisioningService(deps: {
       return refreshProjectKind(await requireActiveProject(input.projectId));
     }
 
+    const workspaces = await workspaceRegistry.listActive();
+    const sourceWorkspaces = [
+      ...workspaces.filter((workspace) => areEquivalentPaths(workspace.cwd, input.sourceCwd)),
+      ...workspaces.filter((workspace) => areEquivalentPaths(workspace.cwd, input.repoRoot)),
+      ...workspaces.filter(
+        (workspace) =>
+          workspace.worktreeRoot && areEquivalentPaths(workspace.worktreeRoot, input.repoRoot),
+      ),
+    ];
+    for (const projectId of new Set(sourceWorkspaces.map((workspace) => workspace.projectId))) {
+      const project = await projectRegistry.get(projectId);
+      if (project && !project.archivedAt) return refreshProjectKind(project);
+      // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
+      // Orphaned legacy workspace FKs fall through to the next candidate.
+    }
+
     const callerProjectId = await resolveInheritedProjectIdForWorktreeCreate({
       callerWorkspaceId: input.callerWorkspaceId,
       resolvedSourceCwd: input.sourceCwd,
@@ -419,21 +435,6 @@ export function createWorkspaceProvisioningService(deps: {
     if (callerProjectId) {
       const callerProject = await projectRegistry.get(callerProjectId);
       if (callerProject && !callerProject.archivedAt) return refreshProjectKind(callerProject);
-    }
-
-    const workspaces = await workspaceRegistry.listActive();
-    const sourceWorkspace =
-      workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.sourceCwd),
-      ) ??
-      workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
-      );
-    if (sourceWorkspace) {
-      const project = await projectRegistry.get(sourceWorkspace.projectId);
-      if (project && !project.archivedAt) return refreshProjectKind(project);
-      // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
-      // Orphaned legacy workspace FKs fall through to exact-root allocation.
     }
 
     const checkout = await workspaceGitService.getCheckout(input.repoRoot);

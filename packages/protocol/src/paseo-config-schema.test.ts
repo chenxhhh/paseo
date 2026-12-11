@@ -213,22 +213,4 @@ describe("paseo config schema", () => {
       },
     });
   });
-
-  it("falls back to undefined checkout mode without dropping worktree commands when checkout is invalid", () => {
-    const parsed = PaseoConfigSchema.parse({
-      worktree: {
-        setup: ["npm install"],
-        teardown: ["npm run clean"],
-        servicePorts: { range: "3000-3100" },
-        checkout: "lazy",
-      },
-    });
-
-    expect(parsed.worktree).toEqual({
-      setup: ["npm install"],
-      teardown: ["npm run clean"],
-      servicePorts: { range: "3000-3100" },
-      checkout: undefined,
-    });
-  });
 });

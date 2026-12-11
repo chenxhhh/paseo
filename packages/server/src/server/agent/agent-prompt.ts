@@ -14,7 +14,6 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import { waitForDeferredPaseoWorktree } from "../paseo-worktree-service.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -59,8 +58,6 @@ export interface StartAgentRunOptions {
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
   switchReservationToken?: string;
-  /** @internal Marks auto-continue dispatches so `streamAgent` does not clear recovery state. */
-  isTurnRecovery?: boolean;
 }
 
 function toSubmissionOptions(
@@ -68,13 +65,12 @@ function toSubmissionOptions(
   uploadedImages: readonly UploadedImage[] | undefined,
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
   publishPromptBeforeTurnStart?: boolean,
-  isTurnRecovery?: boolean,
 ): AgentPromptSubmissionOptions | undefined {
   const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
   const hasPerMessageImages = Boolean(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
-  if (!hasImages && !hasPerMessageImages && !publishPromptBeforeTurnStart && !isTurnRecovery) {
+  if (!hasImages && !hasPerMessageImages && !publishPromptBeforeTurnStart) {
     return runOptions;
   }
   return {
@@ -82,7 +78,6 @@ function toSubmissionOptions(
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(publishPromptBeforeTurnStart ? { publishPromptBeforeTurnStart: true } : {}),
-    ...(isTurnRecovery ? { isTurnRecovery } : {}),
   };
 }
 
@@ -157,7 +152,6 @@ async function startOrReplaceRun(
     options?.uploadedImages,
     options?.uploadedImagesByMessageId,
     options?.publishPromptBeforeTurnStart,
-    options?.isTurnRecovery,
   );
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
@@ -567,12 +561,11 @@ export async function sendPreparedPromptToAgent(
   }
 
   try {
-    const agent = await ensureAgentLoaded(params.agentId, {
+    await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
-    await waitForDeferredPaseoWorktree(agent.cwd);
   } catch (error) {
     // A send that could not load the agent leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.

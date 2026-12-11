@@ -323,7 +323,6 @@ import {
 } from "./workspace-bootstrap-dedupe.js";
 import {
   createPaseoWorktree,
-  waitForDeferredPaseoWorktree,
   type CreatePaseoWorktreeInput,
   type CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
@@ -5468,7 +5467,6 @@ export class Session {
         workspacePromptTitle,
       });
       const resolvedCwd = resolve(resolvedIntent.config.cwd);
-      await waitForDeferredPaseoWorktree(createdWorktree?.worktree.worktreePath ?? resolvedCwd);
       if (!(await this.filesystem.isDirectory(resolvedCwd))) {
         throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
       }

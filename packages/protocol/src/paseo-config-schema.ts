@@ -34,20 +34,6 @@ export function normalizeLifecycleCommands(commands: unknown): string[] {
 
 export const PaseoLifecycleCommandRawSchema = z.union([z.string(), z.array(z.string())]);
 
-/**
- * How a new worktree's working tree is materialised.
- *
- * - `eager` (default): `git worktree add` checks every file out before it returns. Correct, but on
- *   multi-gigabyte repositories with hundreds of thousands of files this exceeds the git command
- *   timeout and fails the whole create request.
- * - `deferred`: `git worktree add --no-checkout` registers the worktree immediately (fast), then the
- *   working tree is materialised afterwards. This keeps the create request responsive on huge
- *   repositories and moves the expensive part off the critical path.
- */
-export const PaseoWorktreeCheckoutModeSchema = z.enum(["eager", "deferred"]);
-
-export type PaseoWorktreeCheckoutMode = z.infer<typeof PaseoWorktreeCheckoutModeSchema>;
-
 export const PaseoScriptEntryRawSchema = z
   .object({
     type: z.unknown().optional(),
@@ -65,7 +51,6 @@ export const PaseoWorktreeConfigRawSchema = z
     teardownTimeoutMs: z.unknown().optional(),
     terminals: z.unknown().optional(),
     servicePorts: PaseoServicePortAllocationSchema.optional(),
-    checkout: PaseoWorktreeCheckoutModeSchema.optional(),
   })
   .passthrough();
 
@@ -110,8 +95,6 @@ export const WorktreeConfigSchema = PaseoWorktreeConfigRawSchema.extend({
     .max(MAX_TIMER_DELAY_MS)
     .optional()
     .catch(undefined),
-  // Its own catch, so an invalid checkout mode doesn't drop the worktree lifecycle config.
-  checkout: PaseoWorktreeCheckoutModeSchema.optional().catch(undefined),
 })
   .passthrough()
   .catch({ setup: [], teardown: [] });
@@ -121,6 +104,7 @@ export const ScriptEntrySchema = PaseoScriptEntryRawSchema.catch({});
 export const PaseoConfigSchema = PaseoConfigRawSchema.extend({
   worktree: WorktreeConfigSchema.optional(),
   scripts: z.record(z.string(), ScriptEntrySchema).optional().catch({}),
+  metadataGeneration: PaseoMetadataGenerationSchema.optional(),
 })
   .passthrough()
   .catch({});

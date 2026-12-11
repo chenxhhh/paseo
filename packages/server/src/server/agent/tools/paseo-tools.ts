@@ -1767,9 +1767,6 @@ function createToolCatalog(
             ...(title ? { title } : {}),
             ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
             ...workspaceBackgroundIntent(background),
-            ...(callerAgentId
-              ? { callerWorkspaceId: agentManager.getAgent(callerAgentId)?.workspaceId }
-              : {}),
           },
         );
         if (!result.ok) {

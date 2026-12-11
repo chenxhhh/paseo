@@ -662,8 +662,7 @@ describe("Claude runtime exit", () => {
     }
   });
 
-  test("recovers listCommands without turn_failed when a resumed conversation is missing", async () => {
-    let callCount = 0;
+  test("reports a missing resumed conversation from listCommands without opening a fresh session", async () => {
     let capturedOptions: Options | undefined;
     const child = createChildProcessStub();
     const failStaleSupportedCommands = async () => {
@@ -672,20 +671,11 @@ describe("Claude runtime exit", () => {
       child.emit("exit", 1, null);
       throw new Error("Claude Code process exited with code 1");
     };
-    const listFreshSupportedCommands = async () => [
-      { name: "compact", description: "Compact context", argumentHint: "" },
-    ];
     const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
-      callCount += 1;
       capturedOptions = options;
+      expect(options.resume).toBe("stale-claude-session");
       const query = createQueryMock([]);
-      if (callCount === 1) {
-        expect(options.resume).toBe("stale-claude-session");
-        query.supportedCommands = vi.fn(failStaleSupportedCommands);
-      } else {
-        expect(options.resume).toBeUndefined();
-        query.supportedCommands = vi.fn(listFreshSupportedCommands);
-      }
+      query.supportedCommands = vi.fn(failStaleSupportedCommands);
       return query;
     });
     vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
@@ -707,12 +697,12 @@ describe("Claude runtime exit", () => {
       const events: AgentStreamEvent[] = [];
       session.subscribe((event) => events.push(event));
 
-      const commands = await session.listCommands();
-
-      expect(commands.map((cmd) => cmd.name)).toContain("compact");
+      await expect(session.listCommands()).rejects.toThrow(
+        "Claude Code process exited with code 1",
+      );
       expect(events.some((event) => event.type === "turn_failed")).toBe(false);
       expect(session.describePersistence()).toBeNull();
-      expect(queryFactory).toHaveBeenCalledTimes(2);
+      expect(queryFactory).toHaveBeenCalledTimes(1);
     } finally {
       await session.close();
     }

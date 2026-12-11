@@ -114,8 +114,6 @@ import {
   type ProviderCatalog,
   type ResolveAgentCreateConfigInput,
   type ResolveAgentCreateConfigResult,
-  type SteerActiveTurnOptions,
-  type SteerResult,
   type ToolCallDetail,
   type ToolCallTimelineItem,
 } from "../agent-sdk-types.js";
@@ -357,11 +355,6 @@ export function buildACPClientCapabilities(
 // NO_BROWSER is honored by Gemini CLI; other ACP agents ignore it.
 const PROBE_ENV: Record<string, string> = { NO_BROWSER: "true" };
 const ACP_DIAGNOSTIC_PHASE_TIMEOUT_MS = 20_000;
-// Cursor ACP often resolves session/prompt after Create Plan while listed
-// tasks are still pending. Finishing the Paseo turn there drops the rest of
-// the work; re-prompt on the same turn instead.
-const MAX_ACP_PLAN_YIELD_CONTINUES = 3;
-const ACP_PLAN_YIELD_CONTINUE_PROMPT = "Continue.";
 const ACP_PROBE_CLOSE_TIMEOUT_MS = 2_000;
 // Archive and delete await close(). The ACP SDK does not reject a pending
 // request when the provider never answers, so these calls must be bounded
@@ -683,14 +676,6 @@ interface PendingPermission {
 interface PendingUserMessage {
   text: string;
   messageId?: string;
-}
-
-/** A steer waiting for the in-flight session/prompt to settle. */
-interface QueuedACPSteer {
-  prompt: AgentPromptInput;
-  messageId: string;
-  clientMessageId?: string;
-  status: "queued" | "dispatched" | "discarded";
 }
 
 export type SessionStateResponse = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse;
@@ -2101,7 +2086,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private pendingUserMessage: PendingUserMessage | null = null;
   private submittedUserMessageTurnId: string | null = null;
-  private pendingSteers: QueuedACPSteer[] = [];
   private readonly toolCalls = new Map<string, ACPToolSnapshot>();
   private readonly terminalEntries = new Map<string, TerminalEntry>();
   private readonly persistedHistory: AgentTimelineItem[] = [];
@@ -2136,8 +2120,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
   private currentTurnUsage: AgentUsage | undefined;
   private activeForegroundTurnId: string | null = null;
-  private lastTimelineItem: AgentTimelineItem | null = null;
-  private planYieldContinues = 0;
   private activeTurn: {
     turnId: string;
     settled: Promise<void>;
@@ -2392,114 +2374,47 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const turnId = randomUUID();
     const messageId = options?.clientMessageId ?? randomUUID();
     this.activeForegroundTurnId = turnId;
-    this.lastTimelineItem = null;
-    this.planYieldContinues = 0;
     this.activeTurn = this.createActiveTurnWaiter(turnId);
     this.fallbackAssistantMessageId = null;
     this.submittedUserMessageTurnId = null;
     this.emitBootstrapThreadEvent();
     this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
     this.emitSubmittedUserMessage(prompt, messageId, turnId, options?.clientMessageId);
-    this.dispatchPrompt(turnId, prompt, messageId);
+
+    const connection = this.connection;
+    const child = this.child;
+    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
+    connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
+    void connection
+      .prompt({
+        sessionId: this.sessionId,
+        messageId,
+        prompt: toACPContentBlocks(prompt),
+      })
+      .then((response) => {
+        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+          return;
+        }
+        this.handlePromptResponse(response, turnId);
+        return;
+      })
+      .catch((error) => {
+        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
+          return;
+        }
+        const summary = summarizeACPRequestError(error);
+        this.finishTurn({
+          type: "turn_failed",
+          provider: this.provider,
+          error: summary.message,
+          code: summary.code,
+          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+          turnId,
+        });
+      })
+      .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
 
     return { turnId };
-  }
-
-  /**
-   * ACP has no steer RPC, so a steer is queued and sent as the next
-   * session/prompt when the in-flight one settles — still inside the Paseo turn
-   * the steer was admitted to.
-   */
-  async steerActiveTurn(
-    prompt: AgentPromptInput,
-    options: SteerActiveTurnOptions,
-  ): Promise<SteerResult> {
-    if (
-      this.closed ||
-      this.retiringForInterrupt ||
-      this.activeInterrupt ||
-      !this.connection ||
-      !this.sessionId
-    ) {
-      return { status: "unavailable" };
-    }
-    if (this.activeForegroundTurnId !== options.expectedTurnId) {
-      return { status: "unavailable" };
-    }
-    if (this.pendingPermissions.size > 0 && !options.clearPendingPermissions) {
-      return { status: "unavailable" };
-    }
-    // Queue BEFORE denying permissions so if a denied permission lets the
-    // in-flight prompt settle in the same turn, handlePromptResponse picks up
-    // this steer instead of finishing the turn out from under us.
-    const steerEntry: QueuedACPSteer = {
-      prompt,
-      messageId: options.clientMessageId ?? randomUUID(),
-      ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
-      status: "queued",
-    };
-    this.pendingSteers.push(steerEntry);
-    if (this.pendingPermissions.size > 0) {
-      try {
-        await this.clearPendingPermissionsForSteer();
-      } catch (error) {
-        this.discardQueuedSteer(steerEntry);
-        throw error;
-      }
-      if (
-        steerEntry.status === "queued" &&
-        (this.closed ||
-          this.activeForegroundTurnId !== options.expectedTurnId ||
-          this.retiringForInterrupt ||
-          this.activeInterrupt)
-      ) {
-        this.discardQueuedSteer(steerEntry);
-      }
-    }
-    return { status: steerEntry.status === "discarded" ? "unavailable" : "accepted" };
-  }
-
-  private discardQueuedSteer(steer: QueuedACPSteer): void {
-    const index = this.pendingSteers.indexOf(steer);
-    if (index === -1) return;
-    steer.status = "discarded";
-    this.pendingSteers.splice(index, 1);
-  }
-
-  private discardQueuedSteers(): number {
-    const discarded = this.pendingSteers.splice(0);
-    for (const steer of discarded) steer.status = "discarded";
-    return discarded.length;
-  }
-
-  private async clearPendingPermissionsForSteer(): Promise<void> {
-    for (const requestId of Array.from(this.pendingPermissions.keys())) {
-      if (!this.pendingPermissions.has(requestId)) continue;
-      await this.respondToPermission(requestId, {
-        behavior: "deny",
-        message: "The user answered with a message instead of approving. Their message follows.",
-      });
-    }
-  }
-
-  /** Runs the oldest queued steer as the next ACP prompt of the same Paseo turn. */
-  private deliverQueuedSteer(turnId: string): void {
-    const steer = this.pendingSteers.shift();
-    if (!steer) {
-      this.finishTurn({
-        type: "turn_completed",
-        provider: this.provider,
-        usage: this.currentTurnUsage,
-        turnId,
-      });
-      return;
-    }
-    // A fresh fallback id keeps the steer's answer out of the previous assistant message.
-    this.fallbackAssistantMessageId = null;
-    this.lastTimelineItem = null;
-    this.emitSubmittedUserMessage(steer.prompt, steer.messageId, turnId, steer.clientMessageId);
-    steer.status = "dispatched";
-    this.dispatchPrompt(turnId, steer.prompt, steer.messageId);
   }
 
   // The SDK aborts the connection without rejecting the pending prompt, and before the child's
@@ -3120,8 +3035,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       turnId: pending.turnId ?? undefined,
     });
 
-    if (response.behavior === "deny" && response.interrupt) {
-      await this.interrupt();
+    if (response.behavior === "deny" && response.interrupt && this.connection && this.sessionId) {
+      await this.connection.cancel({ sessionId: this.sessionId });
     }
   }
 
@@ -3348,7 +3263,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.subscribers.clear();
     this.connection = null;
     this.child = null;
-    this.discardQueuedSteers();
     this.activeForegroundTurnId = null;
   }
 
@@ -4201,130 +4115,34 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private handlePromptResponse(response: PromptResponse, turnId: string): void {
-    if (this.activeForegroundTurnId !== turnId) {
-      return;
-    }
     this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
 
-    if (response.stopReason === "cancelled") {
-      this.synthesizeCanceledToolCalls();
-      this.finishTurn({
-        type: "turn_canceled",
-        provider: this.provider,
-        reason: "Interrupted",
-        turnId,
-      });
-      return;
-    }
-
-    // The user's queued steer is itself the next instruction, so it wins over
-    // the synthetic plan-yield continue.
-    if (this.pendingSteers.length > 0) {
-      this.deliverTranslatedEvents(this.flushPendingUserMessage());
-      this.deliverQueuedSteer(turnId);
-      return;
-    }
-
-    const intentionalYield =
-      response.stopReason === "end_turn" &&
-      /(?:^|[-_:\s])(plan|ask|architect)(?:$|[-_:\s])/i.test(this.currentMode ?? "");
-    if (!intentionalYield && this.shouldResumeAfterPlanYield(response.stopReason)) {
-      this.planYieldContinues += 1;
-      this.lastTimelineItem = null;
-      this.dispatchPrompt(turnId, ACP_PLAN_YIELD_CONTINUE_PROMPT, randomUUID());
-      return;
-    }
-
-    if (
-      !intentionalYield &&
-      response.stopReason === "end_turn" &&
-      this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES &&
-      this.lastTimelineItem?.type === "todo" &&
-      this.lastTimelineItem.items.some((item) => !item.completed)
-    ) {
-      this.pushEvent({
-        type: "timeline",
-        provider: this.provider,
-        turnId,
-        item: {
-          type: "assistant_message",
-          text: "Stopped automatic continuation after reaching the retry limit with remaining pending plan items.",
-        },
-      });
-    }
-
-    this.finishTurn({
-      type: "turn_completed",
-      provider: this.provider,
-      usage: this.currentTurnUsage,
-      turnId,
-      ...(intentionalYield ? { intentionalYield } : {}),
-    });
-  }
-
-  private shouldResumeAfterPlanYield(stopReason: PromptResponse["stopReason"]): boolean {
-    const promptStillLive = !this.closed && this.connection != null && this.sessionId != null;
-    if (stopReason !== "end_turn" || !promptStillLive) {
-      return false;
-    }
-    if (this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES) {
-      return false;
-    }
-    const last = this.lastTimelineItem;
-    if (last?.type !== "todo") {
-      return false;
-    }
-    return last.items.some((item) => !item.completed);
-  }
-
-  private dispatchPrompt(turnId: string, prompt: AgentPromptInput, messageId: string): void {
-    if (!this.connection || !this.sessionId) {
-      this.finishTurn({
-        type: "turn_failed",
-        provider: this.provider,
-        error: `${this.provider} session is not initialized`,
-        turnId,
-      });
-      return;
-    }
-
-    const connection = this.connection;
-    const sessionId = this.sessionId;
-    const child = this.child;
-    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
-    connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
-    void connection
-      .prompt({
-        sessionId,
-        messageId,
-        prompt: toACPContentBlocks(prompt),
-      })
-      .then((response) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
-          return;
-        }
-        this.handlePromptResponse(response, turnId);
-        return;
-      })
-      .catch((error) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
-          return;
-        }
-        const summary = summarizeACPRequestError(error);
+    switch (response.stopReason) {
+      case "cancelled":
+        this.synthesizeCanceledToolCalls();
         this.finishTurn({
-          type: "turn_failed",
+          type: "turn_canceled",
           provider: this.provider,
-          error: summary.message,
-          code: summary.code,
-          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+          reason: "Interrupted",
           turnId,
         });
-      })
-      .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
+        break;
+      case "end_turn":
+      case "max_tokens":
+      case "max_turn_requests":
+      case "refusal":
+      default:
+        this.finishTurn({
+          type: "turn_completed",
+          provider: this.provider,
+          usage: this.currentTurnUsage,
+          turnId,
+        });
+        break;
+    }
   }
 
   private wrapTimeline(item: AgentTimelineItem): AgentStreamEvent {
-    this.lastTimelineItem = item;
     return {
       type: "timeline",
       provider: this.provider,
@@ -4405,19 +4223,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     this.activeForegroundTurnId = null;
     this.fallbackAssistantMessageId = null;
-    // A steer is only deliverable inside the turn it was admitted to.
-    const undeliveredCount = this.discardQueuedSteers();
-    if (event.type === "turn_failed" && undeliveredCount > 0) {
-      this.pushEvent({
-        type: "timeline",
-        provider: this.provider,
-        turnId: event.turnId,
-        item: {
-          type: "assistant_message",
-          text: `${undeliveredCount} queued message(s) were not delivered because the turn failed.`,
-        },
-      });
-    }
     if (this.submittedUserMessageTurnId === event.turnId) {
       this.submittedUserMessageTurnId = null;
     }
