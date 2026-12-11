@@ -7,7 +7,7 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
-import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
+import { SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import type { SidebarGroupVisibilityPolicy } from "@/components/sidebar/sidebar-group-visibility";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import { isWeb as platformIsWeb } from "@/constants/platform";
@@ -131,10 +131,11 @@ export function WorktreeGroupSection({
   const toggleExpanded = useCallback(() => {
     onToggleExpanded(group.key);
   }, [group.key, onToggleExpanded]);
-  const { leadingItem, visibleItems, canToggle } = useLimitedSidebarGroup({
+  const { leadingItem, visibleItems, canToggle, hiddenCount } = useLimitedSidebarGroup({
     items: group.workspaces,
     selection,
     expanded,
+    collapsed,
     policy,
   });
   const leadingRow = leadingItem ? renderStaticItem(leadingItem) : null;
@@ -174,10 +175,10 @@ export function WorktreeGroupSection({
             </View>
           )}
           {canToggle ? (
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={expanded}
+              hiddenCount={hiddenCount}
               onPress={toggleExpanded}
-              indent="subgroup"
               testID={`sidebar-worktree-group-show-more-${group.key}`}
             />
           ) : null}

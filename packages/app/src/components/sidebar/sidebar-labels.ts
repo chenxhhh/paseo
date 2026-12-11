@@ -12,7 +12,8 @@ export interface SidebarWorkspaceGroup {
   key: string;
   label: string;
   rows: SidebarWorkspaceEntry[];
-  leading: SidebarWorkspaceGroupLeading;
+  /** The header's icon. Null is a group with no header, whose rows cannot be collapsed. */
+  leading: SidebarWorkspaceGroupLeading | null;
 }
 
 export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWorkspaceGroup[] {

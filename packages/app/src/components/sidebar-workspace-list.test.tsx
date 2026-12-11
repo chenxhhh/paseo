@@ -18,6 +18,7 @@ import {
   worktreeGroupCollapseKey,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
+import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { useSidebarSelectionStore } from "@/sidebar-selection";
 
 vi.hoisted(() => {
@@ -69,8 +70,12 @@ vi.mock("react-native-reanimated", () => {
   Animated.createAnimatedComponent = <T,>(Component: T): T => Component;
   return {
     default: Animated,
+    cancelAnimation: () => {},
     Easing: {
+      cubic: "cubic",
       ease: "ease",
+      in: (value: unknown) => value,
+      out: (value: unknown) => value,
       inOut: (value: unknown) => value,
       bezier: () => (value: unknown) => value,
     },
@@ -81,6 +86,7 @@ vi.mock("react-native-reanimated", () => {
       value >= 1 ? output[1] : output[0],
     useAnimatedStyle: (factory: () => unknown) => factory(),
     useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
+    useSharedValue: <T,>(initial: T) => ({ value: initial }),
     withTiming: (value: unknown) => value,
     ReduceMotion: { System: "system", Always: "always", Never: "never" },
   };
@@ -258,6 +264,9 @@ vi.mock("@/hooks/use-settings", async () => {
           changeRequest: false,
           services: false,
           labels: false,
+          status: false,
+          waitingCount: false,
+          heartbeats: false,
         },
       },
       isLoading: false,
@@ -777,6 +786,15 @@ describe("sidebar project worktree grouping", () => {
     );
     const collapsedProjectKeys = React.useMemo(() => new Set<string>(), []);
     const shortcutIndexByWorkspaceKey = React.useMemo(() => new Map<string, number>(), []);
+    const entriesStore = React.useMemo(
+      () => ({
+        getSnapshot: () => grouping.workspaceEntriesByKey,
+        getEntry: (key: string) => grouping.workspaceEntriesByKey.get(key),
+        subscribeKeys: () => () => {},
+        subscribeAll: () => () => {},
+      }),
+      [grouping.workspaceEntriesByKey],
+    );
 
     return (
       <SidebarWorkspaceList
@@ -786,6 +804,7 @@ describe("sidebar project worktree grouping", () => {
         projects={projects}
         hasProjectsBeforeFilter
         hasActiveProjectFilter={false}
+        entriesStore={entriesStore}
         workspaceEntriesByKey={grouping.workspaceEntriesByKey}
         collapsedProjectKeys={collapsedProjectKeys}
         collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
@@ -819,11 +838,13 @@ describe("sidebar project worktree grouping", () => {
       root?.render(
         <QueryClientProvider client={queryClient!}>
           <CoreRegistriesProvider>
-            <GroupingListHarness
-              grouping={grouping}
-              collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
-              onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
-            />
+            <SidebarModelProvider>
+              <GroupingListHarness
+                grouping={grouping}
+                collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
+                onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
+              />
+            </SidebarModelProvider>
           </CoreRegistriesProvider>
         </QueryClientProvider>,
       );
@@ -1075,6 +1096,15 @@ describe("sidebar project branch grouping", () => {
     );
     const collapsedProjectKeys = React.useMemo(() => new Set<string>(), []);
     const shortcutIndexByWorkspaceKey = React.useMemo(() => new Map<string, number>(), []);
+    const entriesStore = React.useMemo(
+      () => ({
+        getSnapshot: () => grouping.workspaceEntriesByKey,
+        getEntry: (key: string) => grouping.workspaceEntriesByKey.get(key),
+        subscribeKeys: () => () => {},
+        subscribeAll: () => () => {},
+      }),
+      [grouping.workspaceEntriesByKey],
+    );
 
     return (
       <SidebarWorkspaceList
@@ -1084,6 +1114,7 @@ describe("sidebar project branch grouping", () => {
         projects={projects}
         hasProjectsBeforeFilter
         hasActiveProjectFilter={false}
+        entriesStore={entriesStore}
         workspaceEntriesByKey={grouping.workspaceEntriesByKey}
         collapsedProjectKeys={collapsedProjectKeys}
         collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
@@ -1113,10 +1144,12 @@ describe("sidebar project branch grouping", () => {
       root?.render(
         <QueryClientProvider client={queryClient!}>
           <CoreRegistriesProvider>
-            <BranchGroupingListHarness
-              grouping={grouping}
-              collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
-            />
+            <SidebarModelProvider>
+              <BranchGroupingListHarness
+                grouping={grouping}
+                collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
+              />
+            </SidebarModelProvider>
           </CoreRegistriesProvider>
         </QueryClientProvider>,
       );
@@ -1211,7 +1244,7 @@ describe("sidebar group visibility", () => {
   it.each([0, 7, 8])("limits %i Done rows to seven", (count) => {
     const items = entries(Array(count).fill("done"));
     const { result } = renderHook(() =>
-      useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
+      useLimitedSidebarGroup({ items, selection: null, expanded: false, collapsed: false, policy }),
     );
     expect(result.current.visibleItems).toEqual(items.slice(0, 7));
     expect(result.current.canToggle).toBe(count > 7);
@@ -1222,7 +1255,13 @@ describe("sidebar group visibility", () => {
     (status) => {
       const items = entries([...Array(11).fill("done"), status]);
       const { result } = renderHook(() =>
-        useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
+        useLimitedSidebarGroup({
+          items,
+          selection: null,
+          expanded: false,
+          collapsed: false,
+          policy,
+        }),
       );
       expect(names(result.current.visibleItems)).toEqual([
         "row-1",
@@ -1248,6 +1287,7 @@ describe("sidebar group visibility", () => {
           items,
           selection: null,
           expanded: false,
+          collapsed: false,
           policy: createWorkspaceVisibilityPolicy(entriesByKey),
         }),
       );
@@ -1270,7 +1310,7 @@ describe("sidebar group visibility", () => {
       "failed",
     ]);
     const { result } = renderHook(() =>
-      useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
+      useLimitedSidebarGroup({ items, selection: null, expanded: false, collapsed: false, policy }),
     );
     expect(result.current.visibleItems).toEqual(items);
     expect(result.current.canToggle).toBe(false);
@@ -1287,7 +1327,13 @@ describe("sidebar group visibility", () => {
     ]);
     const { result, rerender } = renderHook(
       ({ rows, expanded }) =>
-        useLimitedSidebarGroup({ items: rows, selection: null, expanded, policy }),
+        useLimitedSidebarGroup({
+          items: rows,
+          selection: null,
+          expanded,
+          collapsed: false,
+          policy,
+        }),
       { initialProps: { rows: items, expanded: false } },
     );
     expect(names(result.current.visibleItems)).toEqual([
@@ -1332,12 +1378,12 @@ describe("sidebar group visibility", () => {
     // drive that remount.
     const items = entries([...Array(7).fill("done"), "running", "done", "failed", "done"]);
     const first = renderHook(() =>
-      useLimitedSidebarGroup({ items, selection: null, expanded: true, policy }),
+      useLimitedSidebarGroup({ items, selection: null, expanded: true, collapsed: false, policy }),
     );
     expect(first.result.current.visibleItems).toEqual(items);
     first.unmount();
     const remounted = renderHook(() =>
-      useLimitedSidebarGroup({ items, selection: null, expanded: true, policy }),
+      useLimitedSidebarGroup({ items, selection: null, expanded: true, collapsed: false, policy }),
     );
     expect(remounted.result.current.visibleItems).toEqual(items);
   });
@@ -1366,6 +1412,7 @@ describe("sidebar group visibility", () => {
           items: [...items.slice(0, 11), last],
           selection: null,
           expanded: false,
+          collapsed: false,
           policy,
         }),
       { initialProps: { last: items[11] } },
@@ -1406,7 +1453,8 @@ describe("sidebar group visibility", () => {
   it("preserves the twenty-row pinned policy regardless of status", () => {
     const items = entries(Array(21).fill("running"));
     const { result, rerender } = renderHook(
-      ({ expanded }) => useLimitedSidebarGroup({ items, selection: null, expanded }),
+      ({ expanded }) =>
+        useLimitedSidebarGroup({ items, selection: null, expanded, collapsed: false }),
       { initialProps: { expanded: false } },
     );
     expect(result.current.visibleItems).toEqual(items.slice(0, 20));

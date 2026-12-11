@@ -507,7 +507,7 @@ function ScheduleRunRow({
 
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
-      settingsStyles.row,
+      styles.cardRow,
       styles.runRow,
       !isFirst && settingsStyles.rowBorder,
       isHovered && !isCompact && styles.rowHovered,
@@ -530,10 +530,10 @@ function ScheduleRunRow({
         testID={`schedule-run-${run.id}`}
       >
         <View style={styles.runMain}>
-          <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+          <Text style={styles.cardRowTitle} numberOfLines={1}>
             {model.title}
           </Text>
-          <Text style={settingsStyles.rowHint} numberOfLines={1}>
+          <Text style={styles.cardRowHint} numberOfLines={1}>
             {model.durationLabel}
             {model.preview ? " · " : null}
             {model.preview ? (
@@ -620,7 +620,7 @@ function RunDetailMetaCard({
 
   const agentRowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
-      settingsStyles.row,
+      styles.cardRow,
       settingsStyles.rowBorder,
       styles.agentRow,
       pressed && styles.rowPressed,
@@ -630,19 +630,19 @@ function RunDetailMetaCard({
 
   return (
     <View style={settingsStyles.card} testID="schedule-run-detail-meta">
-      <View style={[settingsStyles.row, styles.metaRow]}>
+      <View style={[styles.cardRow, styles.metaRow]}>
         <View style={styles.runMain}>
-          <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+          <Text style={styles.cardRowTitle} numberOfLines={1}>
             {meta.startedLabel}
           </Text>
-          <Text style={settingsStyles.rowHint} numberOfLines={1}>
+          <Text style={styles.cardRowHint} numberOfLines={1}>
             {`Started ${meta.startedAgoLabel} · ${meta.durationLabel}`}
           </Text>
         </View>
         <StatusBadge label={badge.label} variant={badge.variant} />
       </View>
       {meta.lateLabel ? (
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+        <View style={[styles.cardRow, settingsStyles.rowBorder]}>
           <Text style={styles.detailError}>{meta.lateLabel}</Text>
         </View>
       ) : null}
@@ -654,7 +654,7 @@ function RunDetailMetaCard({
           accessibilityLabel="Open agent"
           testID="schedule-run-detail-open-agent"
         >
-          <Text style={settingsStyles.rowTitle}>Open agent</Text>
+          <Text style={styles.cardRowTitle}>Open agent</Text>
           <ThemedChevronRight size={16} uniProps={mutedColorMapping} />
         </PressHighlight>
       ) : null}
@@ -751,6 +751,22 @@ const styles = StyleSheet.create((theme) => ({
   },
   runRowContainer: {
     position: "relative",
+  },
+  cardRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+  },
+  cardRowTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+  },
+  cardRowHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: 2,
   },
   runRow: {
     gap: theme.spacing[3],
