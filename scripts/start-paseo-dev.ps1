@@ -91,32 +91,94 @@ function Stop-PaseoRepoDevProcesses {
     }
 }
 
-function Get-NewestSourceWriteTime([string]$Root) {
+function Get-BuildTreeItems([string]$Root, [switch]$ExcludeBuildIgnored) {
+    foreach ($item in Get-ChildItem -LiteralPath $Root -Force) {
+        if ($ExcludeBuildIgnored -and $item.Name -cmatch '^(node_modules|test)$|\.(test|spec)\.[cm]?[jt]sx?$|\.tsbuildinfo$') {
+            continue
+        }
+        $item
+        if ($item.PSIsContainer -and -not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            Get-BuildTreeItems $item.FullName -ExcludeBuildIgnored:$ExcludeBuildIgnored
+        }
+    }
+}
+
+function Get-NewestSourceWriteTime([string[]]$Roots, [switch]$IncludeAll) {
     $newest = $null
-    Get-ChildItem -Path $Root -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notmatch '\.(?:test|spec)\.(?:[cm]?[jt]sx?)$' } |
-        ForEach-Object {
-            if (-not $newest -or $_.LastWriteTime -gt $newest) {
-                $newest = $_.LastWriteTime
+    foreach ($root in $Roots) {
+        $item = Get-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue
+        if (-not $item) {
+            continue
+        }
+        $items = if ($item.PSIsContainer) {
+            if ($IncludeAll) { $item }
+            Get-BuildTreeItems $item.FullName -ExcludeBuildIgnored:(-not $IncludeAll)
+        } else {
+            $item
+        }
+        foreach ($entry in $items) {
+            if (($IncludeAll -or -not $entry.PSIsContainer) -and (-not $newest -or $entry.LastWriteTime -gt $newest)) {
+                $newest = $entry.LastWriteTime
             }
         }
+    }
     return $newest
+}
+
+function Test-CopiedBuildTree([string]$Source, [string]$Destination, [switch]$ExcludeBuildIgnored) {
+    if (-not (Test-Path -LiteralPath $Source -PathType Container) -or
+        -not (Test-Path -LiteralPath $Destination -PathType Container)) {
+        return $false
+    }
+
+    $sourceRoot = (Get-Item -LiteralPath $Source -Force).FullName
+    $destinationRoot = (Get-Item -LiteralPath $Destination -Force).FullName
+    $destinationItems = [System.Collections.Generic.Dictionary[string, System.IO.FileSystemInfo]]::new([System.StringComparer]::Ordinal)
+    foreach ($item in Get-BuildTreeItems $destinationRoot) {
+        $destinationItems.Add($item.FullName.Substring($destinationRoot.Length + 1), $item)
+    }
+
+    foreach ($item in Get-BuildTreeItems $sourceRoot -ExcludeBuildIgnored:$ExcludeBuildIgnored) {
+        $relativePath = $item.FullName.Substring($sourceRoot.Length + 1)
+        $copy = $null
+        if (-not $destinationItems.TryGetValue($relativePath, [ref]$copy) -or $item.PSIsContainer -ne $copy.PSIsContainer) {
+            return $false
+        }
+        if (-not $item.PSIsContainer -and (
+            $item.Length -ne $copy.Length -or
+            (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $copy.FullName -Algorithm SHA256).Hash
+        )) {
+            return $false
+        }
+        [void]$destinationItems.Remove($relativePath)
+    }
+    return $destinationItems.Count -eq 0
 }
 
 function Test-ServerDistStale {
     $serverRoot = Join-Path $PaseoRoot "packages\server"
+    $pluginsRoot = Join-Path $PaseoRoot "plugins"
+    $skillsRoot = Join-Path $PaseoRoot "skills"
     $stamps = @(
         (Join-Path $serverRoot "dist\scripts\supervisor-entrypoint.js"),
         (Join-Path $serverRoot "dist\server\server\exports.js")
     )
     foreach ($stamp in $stamps) {
-        if (-not (Test-Path $stamp)) {
+        if (-not (Test-Path -LiteralPath $stamp -PathType Leaf)) {
             return "missing $stamp"
         }
     }
 
-    $oldestStamp = $stamps |
-        ForEach-Object { Get-Item $_ } |
+    # build:lib filters plugins and copies skills in full.
+    if (-not (Test-CopiedBuildTree $pluginsRoot (Join-Path $serverRoot "dist\server\builtin-plugins") -ExcludeBuildIgnored)) {
+        return "builtin-plugins dist is out of sync with plugins/"
+    }
+    if (-not (Test-CopiedBuildTree $skillsRoot (Join-Path $serverRoot "dist\server\skills"))) {
+        return "skills dist is out of sync with skills/"
+    }
+
+    $oldestStamp = Get-Item -LiteralPath $stamps |
         Sort-Object LastWriteTime |
         Select-Object -First 1
 
@@ -124,26 +186,48 @@ function Test-ServerDistStale {
         (Join-Path $serverRoot "src"),
         (Join-Path $serverRoot "scripts"),
         (Join-Path $serverRoot "package.json"),
-        (Join-Path $serverRoot "tsconfig.server.json")
+        (Join-Path $serverRoot "tsconfig.server.json"),
+        (Join-Path $serverRoot "tsconfig.scripts.json"),
+        $pluginsRoot,
+        $skillsRoot
     )
-    $newestSource = $null
-    foreach ($sourceRoot in $sourceRoots) {
-        if (-not (Test-Path $sourceRoot)) {
-            continue
-        }
-        $item = Get-Item $sourceRoot
-        if ($item.PSIsContainer) {
-            $candidate = Get-NewestSourceWriteTime $sourceRoot
-        } else {
-            $candidate = $item.LastWriteTime
-        }
-        if ($candidate -and (-not $newestSource -or $candidate -gt $newestSource)) {
-            $newestSource = $candidate
-        }
-    }
-
+    $newestSource = Get-NewestSourceWriteTime $sourceRoots
     if ($newestSource -and $newestSource -gt $oldestStamp.LastWriteTime) {
         return "server source is newer than $($oldestStamp.Name)"
+    }
+    return $null
+}
+
+function Test-CliDistStale {
+    $stamps = @(
+        (Join-Path $PaseoRoot "packages\cli\dist\run.js"),
+        (Join-Path $PaseoRoot "packages\cli\dist\index.js")
+    )
+    foreach ($stamp in $stamps) {
+        if (-not (Test-Path -LiteralPath $stamp -PathType Leaf)) {
+            return "missing $stamp"
+        }
+    }
+    $oldestStamp = Get-Item -LiteralPath $stamps |
+        Sort-Object LastWriteTime |
+        Select-Object -First 1
+
+    $inputPaths = @(
+        "packages\cli\src",
+        "packages\cli\scripts",
+        "packages\cli\package.json",
+        "packages\protocol\dist",
+        "packages\client\dist",
+        "packages\server\dist\server\server\daemon-files.js"
+    )
+    $newerInputs = foreach ($inputPath in $inputPaths) {
+        $newestInput = Get-NewestSourceWriteTime (Join-Path $PaseoRoot $inputPath)
+        if ($newestInput -and $newestInput -gt $oldestStamp.LastWriteTime) {
+            $inputPath
+        }
+    }
+    if ($newerInputs) {
+        return "CLI inputs newer than $($oldestStamp.Name): $($newerInputs -join ', ')"
     }
     return $null
 }
@@ -175,6 +259,8 @@ function Test-NodeModulesStale {
 #       have no dist/ -> server tsc can't resolve their type declarations.
 # Startup must not assume these were built before; verify and build if needed.
 Write-Host "[1/4] Ensuring deps + internal packages are ready..." -ForegroundColor Yellow
+$repoDevProcessesStopped = $false
+$internalRebuilt = $false
 Push-Location $PaseoRoot
 try {
     $ProcExit = $null
@@ -185,6 +271,7 @@ try {
         Write-Host "  node_modules needs sync ($nodeModulesReason)" -ForegroundColor Yellow
         # Stop any running repo processes before touching node_modules to avoid Windows EPERM locks
         Stop-PaseoRepoDevProcesses
+        $repoDevProcessesStopped = $true
         Start-Sleep -Seconds 2
         if (Test-Path (Join-Path $PaseoRoot "package-lock.json")) {
             Write-Host "  running npm ci..." -ForegroundColor Yellow
@@ -204,7 +291,7 @@ try {
         Write-Host "  node_modules OK" -ForegroundColor Gray
     }
 
-# (b) internal workspace dists
+    # (b) internal workspace dists
     # NOTE: protocol's dist is a flat set of submodules (messages, git-remote,
     # binary-frames/...), it has NO root index.d.ts. Use a stable real file as
     # the probe for each package to avoid false "missing" -> needless rebuild.
@@ -231,6 +318,7 @@ try {
             Write-Host "  build:server-deps failed (exit $ProcExit). Aborting." -ForegroundColor Red
             exit 1
         }
+        $internalRebuilt = $true
     } else {
         Write-Host "  internal dists OK" -ForegroundColor Gray
     }
@@ -256,16 +344,17 @@ try {
                 Write-Host "  $($item.build) failed (exit $LASTEXITCODE). Aborting." -ForegroundColor Red
                 exit 1
             }
+            $internalRebuilt = $true
         }
     }
 } finally {
     Pop-Location
 }
 
-# --- Step 2: rebuild server & desktop main dist when source is newer --------
+# --- Step 2: rebuild stale server, CLI, and desktop main dists --------------
 # Desktop daemon loads packages/server/dist and Electron loads packages/desktop/dist.
 # Stop any running repo daemon BEFORE overwriting dist/ to prevent half-written loads.
-Write-Host "[2/4] Checking @getpaseo/server & @getpaseo/desktop dist..." -ForegroundColor Yellow
+Write-Host "[2/4] Checking @getpaseo/server, @getpaseo/cli & @getpaseo/desktop dist..." -ForegroundColor Yellow
 $staleReason = if ($depsReinstalled) { "dependencies were reinstalled" } else { Test-ServerDistStale }
 $desktopMainProbe = Join-Path $PaseoRoot "packages\desktop\dist\main.js"
 $desktopSrcRoot = Join-Path $PaseoRoot "packages\desktop\src"
@@ -279,14 +368,15 @@ if ($depsReinstalled -or -not (Test-Path $desktopMainProbe)) {
     }
 }
 
-if ($staleReason -or $desktopStaleReason) {
+if (($staleReason -or $desktopStaleReason) -and -not $repoDevProcessesStopped) {
     Stop-PaseoRepoDevProcesses
+    $repoDevProcessesStopped = $true
     Start-Sleep -Seconds 1
 }
 
 if ($staleReason) {
     Write-Host "  server stale: $staleReason" -ForegroundColor Yellow
-    $buildCmd = if ($depsReinstalled) { "npm run build:server:clean" } else { "npm run build --workspace=@getpaseo/server" }
+    $buildCmd = if ($depsReinstalled) { "npm run build:server:clean" } else { "npm run build:clean --workspace=@getpaseo/server" }
     Write-Host "  rebuilding ($buildCmd)..." -ForegroundColor Yellow
     Push-Location $PaseoRoot
     try {
@@ -300,6 +390,37 @@ if ($staleReason) {
     }
 } else {
     Write-Host "  server dist up to date ($SupervisorEntry)" -ForegroundColor Gray
+}
+
+# build:server:clean already rebuilt the CLI after reinstalling dependencies.
+if (-not $depsReinstalled) {
+    $cliStaleReason = if ($staleReason) {
+        "server was rebuilt"
+    } elseif ($internalRebuilt) {
+        "internal workspace packages were rebuilt"
+    } else {
+        Test-CliDistStale
+    }
+    if ($cliStaleReason) {
+        Write-Host "  CLI stale: $cliStaleReason" -ForegroundColor Yellow
+        if (-not $repoDevProcessesStopped) {
+            Stop-PaseoRepoDevProcesses
+            $repoDevProcessesStopped = $true
+            Start-Sleep -Seconds 1
+        }
+        Push-Location $PaseoRoot
+        try {
+            cmd /c "npm run build:clean --workspace=@getpaseo/cli"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "CLI dist check/build failed. Aborting." -ForegroundColor Red
+                exit 1
+            }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "  CLI dist up to date" -ForegroundColor Gray
+    }
 }
 
 if ($desktopStaleReason) {
@@ -330,8 +451,16 @@ if ($portOwner) {
     $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
     $isPackagedPaseo = $proc -and $proc.Path -like "*AppData\Local\Programs\Paseo*"
     $isSourceDaemon = Test-PaseoRepoProcess $ownerPid
-    $dist = Get-Item $SupervisorEntry -ErrorAction SilentlyContinue
-    $daemonOlderThanDist = $proc -and $dist -and ($proc.StartTime -lt $dist.LastWriteTime)
+    $serverDistRoot = Join-Path $PaseoRoot "packages\server\dist"
+    $daemonDistPaths = @(
+        $SupervisorEntry,
+        (Join-Path $serverDistRoot "server\server\exports.js"),
+        (Join-Path $serverDistRoot "server\server\daemon-worker.js"),
+        (Join-Path $serverDistRoot "server\builtin-plugins"),
+        (Join-Path $serverDistRoot "server\skills")
+    )
+    $newestDaemonDist = Get-NewestSourceWriteTime $daemonDistPaths -IncludeAll
+    $daemonOlderThanDist = $proc -and $newestDaemonDist -and ($proc.StartTime -lt $newestDaemonDist)
 
     if ($isPackagedPaseo) {
         Write-Host "Packaged Paseo owns port 6767 (PID $ownerPid). Stopping it so the dev daemon can take over..." -ForegroundColor Yellow
