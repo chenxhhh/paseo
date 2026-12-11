@@ -2486,6 +2486,15 @@ function decodePersistence(handle: AgentPersistenceHandle): ProviderPersistence 
   if (FORMER_ACP_PROVIDERS.has(handle.provider) && !handle.sessionId.startsWith("plugin:")) {
     return { version: 1, data: { sessionId: handle.sessionId } };
   }
+  // COMPAT(antigravityAcp): added in v0.17.4, remove after 2027-06-01 once legacy handles have migrated.
+  if (
+    handle.provider === "antigravity" &&
+    handle.metadata?.provider === "acp" &&
+    !handle.sessionId.startsWith("plugin:") &&
+    handle.sessionId.trim().length > 0
+  ) {
+    return { version: 1, data: { sessionId: handle.sessionId } };
+  }
   return decodePersistenceId(handle.sessionId);
 }
 

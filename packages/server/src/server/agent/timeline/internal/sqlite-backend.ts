@@ -170,6 +170,25 @@ WHERE kind = 'identity' AND instr(key, char(0)) = 0;
 DELETE FROM timeline_retired_keys WHERE kind = 'identity' AND instr(key, char(0)) = 0;
 `;
 
+// V2 could clear the live bit for a call reused by a different turn. V3 split
+// their keys but left the bit cleared. Only the current provider segment owns
+// live tool identities, and rewound rows must stay retired.
+const SCHEMA_V4 = `
+WITH ranked_tool_rows AS (
+  SELECT r.scope_id, r.seq_start, row_number() OVER (
+    PARTITION BY r.scope_id, r.identity ORDER BY r.seq_end DESC, r.seq_start DESC
+  ) AS rank
+  FROM timeline_rows AS r
+  JOIN timeline_scopes AS s ON s.id = r.scope_id
+  WHERE r.item_type = 'tool_call' AND r.identity IS NOT NULL
+    AND r.retired_by IS NULL AND r.seq_start >= s.active_segment_start_seq
+)
+UPDATE timeline_rows AS r SET identity_live = (ranked.rank = 1)
+FROM ranked_tool_rows AS ranked
+WHERE r.scope_id = ranked.scope_id AND r.seq_start = ranked.seq_start
+  AND r.identity_live != (ranked.rank = 1);
+`;
+
 /** The timeline store's schema in the daemon database. */
 export const timelineSchema: SchemaModule = {
   name: "timeline",
@@ -177,6 +196,7 @@ export const timelineSchema: SchemaModule = {
     { up: (sql) => sql.exec(SCHEMA_V1) },
     { breaking: true, up: (sql) => sql.exec(SCHEMA_V2) },
     { breaking: true, up: (sql) => sql.exec(SCHEMA_V3) },
+    { up: (sql) => sql.exec(SCHEMA_V4) },
   ],
 };
 

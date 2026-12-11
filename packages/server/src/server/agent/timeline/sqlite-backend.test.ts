@@ -589,6 +589,58 @@ describe("SQLite timeline reads", () => {
     expect(dumpTables(openTestTimelineDatabase(file))).toEqual(snapshot);
   });
 
+  it.each([2, 3])(
+    "restores a live tool row lost to call ID reuse when upgrading from V%i",
+    (version) => {
+      const file = nextTestDatabasePath();
+      const v2Schema = { ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 2) };
+      const v3Schema = { ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 3) };
+      const logger = createTestLogger();
+      const writer = openDaemonDatabase({ path: file, modules: [v2Schema], logger });
+      const backend = new SqliteTimelineBackend(writer);
+      backend.create(scope, { epoch: "e" });
+      backend.append(scope, [
+        entry(tool("shared", "running", "a1"), { turnId: "turn-a" }),
+        entry(tool("shared", "completed", "b1"), { turnId: "turn-b" }),
+        entry(tool("shared", "running"), { turnId: "retired" }),
+      ]);
+      backend.retire(scope, { retireFromSeq: 3, selectChildren: () => [] });
+      writer.write((sql) => {
+        sql.run("UPDATE timeline_rows SET identity = 'shared', identity_live = (seq_start = 2)");
+      });
+      writer.close();
+      if (version === 3) openDaemonDatabase({ path: file, modules: [v3Schema], logger }).close();
+
+      const database = openTestTimelineDatabase(file);
+      const migrated = new SqliteTimelineBackend(database);
+      migrated.append(scope, [entry(tool("shared", "completed", "a2"), { turnId: "turn-a" })]);
+      expect(migrated.readRows(scope)).toMatchObject([
+        { seqStart: 1, turnId: "turn-a", item: { status: "completed", detail: { label: "a2" } } },
+        { seqStart: 2, turnId: "turn-b", item: { status: "completed", detail: { label: "b1" } } },
+      ]);
+      expect(
+        database.read((sql) =>
+          sql.get("SELECT identity_live FROM timeline_rows WHERE retired_by IS NOT NULL"),
+        ),
+      ).toEqual({ identity_live: 0 });
+      expect(
+        database.read((sql) =>
+          sql.get(
+            "SELECT version, min_reader_version FROM schema_versions WHERE module = 'timeline'",
+          ),
+        ),
+      ).toEqual({ version: 4, min_reader_version: 3 });
+      const snapshot = dumpTables(database);
+      database.write((sql) => timelineSchema.migrations[3]!.up(sql));
+      expect(dumpTables(database)).toEqual(snapshot);
+      database.close();
+
+      const v3Reader = openDaemonDatabase({ path: file, modules: [v3Schema], logger });
+      expect(dumpTables(v3Reader)).toEqual(snapshot);
+      v3Reader.close();
+    },
+  );
+
   it.each([
     ["memory", () => new MemoryTimelineBackend()],
     ["sqlite", () => new SqliteTimelineBackend(openTestTimelineDatabase())],

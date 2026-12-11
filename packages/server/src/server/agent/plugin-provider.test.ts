@@ -3588,9 +3588,13 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes"])(
-  "resumes a %s session saved by the generic ACP provider",
-  async (provider) => {
+test.each([
+  { provider: "goose" },
+  { provider: "hermes" },
+  { provider: "antigravity", metadata: { provider: "acp" } },
+])(
+  "resumes a $provider session saved by the generic ACP provider",
+  async ({ provider, metadata }) => {
     const logger = createTestLogger();
     const harness = createProviderHarness();
     const plugins = new PluginAgentClientRegistry(logger);
@@ -3604,6 +3608,7 @@ test.each(["goose", "hermes"])(
           provider,
           sessionId: "native-session",
           nativeHandle: "native-session",
+          metadata,
         },
         { provider, cwd: "/tmp" },
       );
@@ -3616,6 +3621,27 @@ test.each(["goose", "hermes"])(
     }
   },
 );
+
+test.each([
+  { sessionId: "native-session" },
+  { sessionId: "native-session", metadata: { provider: "other" } },
+  { sessionId: "  ", metadata: { provider: "acp" } },
+])("rejects an invalid bare Antigravity persistence handle %o", async ({ sessionId, metadata }) => {
+  const plugins = new PluginAgentClientRegistry(createTestLogger());
+  const harness = createProviderHarness();
+  plugins.replace([{ ...harness.registration, id: "antigravity" }]);
+  const client = plugins.clients().antigravity!;
+  try {
+    await expect(
+      client.resumeSession(
+        { provider: "antigravity", sessionId, metadata },
+        { provider: "antigravity", cwd: "/tmp" },
+      ),
+    ).rejects.toThrow("Invalid plugin provider persistence handle");
+  } finally {
+    await plugins.shutdown();
+  }
+});
 
 test("preserves a deferred ACP background job on steer and cancels it on explicit Stop through AgentManager", async () => {
   const logger = createTestLogger();
