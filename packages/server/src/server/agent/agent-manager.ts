@@ -958,12 +958,11 @@ interface TurnRecoveryState {
   /** Pending continuation timer, if one is scheduled. */
   timer: NodeJS.Timeout | null;
   /**
-   * True between firing an auto-continue and the continuation turn's first
-   * turn_started event. Distinguishes our own continuation (echoed user
-   * message / turn_started) from a genuine user takeover that should cancel
-   * and reset the recovery loop.
+   * True between firing an auto-continue and accepting the provider's turn ID.
+   * The accepted ID also identifies a provider turn_started echo arriving later.
    */
   awaitingStart: boolean;
+  turnId: string | null;
 }
 
 type SessionEventQueueItem =
@@ -1398,7 +1397,7 @@ export class AgentManager {
   >();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private readonly turnRecovery = new Map<string, TurnRecoveryState>();
-  private readonly foregroundTurnProducedOutput = new Set<string>();
+  private readonly foregroundTurnLastModelItem = new Map<string, AgentTimelineItem>();
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
   private readonly launchingAgents = new Set<string>();
@@ -3762,6 +3761,7 @@ export class AgentManager {
       !this.runs.hasRun(agent.id) &&
       !this.providerSwitchReservations.has(agent.id) &&
       !agent.pendingTurnClaim &&
+      !this.hasPendingTurnRecovery(agent.id) &&
       agent.pendingPermissions.size === 0 &&
       agent.inFlightPermissionResponses.size === 0 &&
       (this.collectingRuntimes.has(agent.id) || !this.lifecycleMutationTails.has(agent.id)) &&
@@ -3798,7 +3798,6 @@ export class AgentManager {
     options?: { emitState?: boolean },
   ): Promise<ManagedAgentClosed | null> {
     const agent = this.requireAgent(agentId);
-    this.cancelScheduledTurnRecovery(agentId);
     this.logger.trace(
       {
         agentId,
@@ -3813,6 +3812,7 @@ export class AgentManager {
     );
     await this.drainSessionEvents(agentId);
     if (canClose && !canClose()) return null;
+    this.cancelScheduledTurnRecovery(agentId);
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();
@@ -5310,8 +5310,14 @@ export class AgentManager {
       agent.pendingTurnClaim = null;
       if (!options?.isTurnRecovery) {
         this.cancelScheduledTurnRecovery(agentId);
+      } else {
+        const recovery = this.turnRecovery.get(agentId);
+        if (recovery?.awaitingStart) {
+          recovery.turnId = turnId;
+          recovery.awaitingStart = false;
+        }
       }
-      this.foregroundTurnProducedOutput.delete(agent.id);
+      this.foregroundTurnLastModelItem.delete(agent.id);
       const turnStartedAt = new Date();
       agent.activeForegroundTurnId = turnId;
       this.openActiveTurn(agent, turnId, turnStartedAt);
@@ -6154,6 +6160,10 @@ export class AgentManager {
     if (!run) {
       if (agent.pendingTurnClaim === "queued_follow_up") {
         return this.cancelPendingFollowUpClaim(agent, cause);
+      }
+      if (cause === "stop" && this.hasPendingTurnRecovery(agentId)) {
+        this.cancelScheduledTurnRecovery(agentId);
+        return { status: "settled" };
       }
       return this.providerSwitchReservations.has(agentId)
         ? { status: "refused" }
@@ -7277,7 +7287,7 @@ export class AgentManager {
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
     this.cancelScheduledTurnRecovery(agent.id);
-    this.foregroundTurnProducedOutput.delete(agent.id);
+    this.foregroundTurnLastModelItem.delete(agent.id);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
@@ -7321,7 +7331,7 @@ export class AgentManager {
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
     this.cancelScheduledTurnRecovery(agentId);
-    this.foregroundTurnProducedOutput.delete(agentId);
+    this.foregroundTurnLastModelItem.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.mcpTokenRegistry.revoke(agentId);
@@ -7712,14 +7722,14 @@ export class AgentManager {
   private tryScheduleTurnRecovery(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
-    turnProducedModelOutput: boolean,
+    lastModelItem: AgentTimelineItem | null,
     options: HandleStreamEventOptions | undefined,
     isForegroundEvent: boolean,
   ): Promise<void> | undefined {
     if (options?.fromHistory || !isForegroundEvent) {
       return undefined;
     }
-    return this.maybeScheduleTurnRecovery(agent, event, turnProducedModelOutput).catch((error) => {
+    return this.maybeScheduleTurnRecovery(agent, event, lastModelItem).catch((error) => {
       this.logger.warn(
         { err: error, agentId: agent.id },
         "agent.manager.turn_recovery.schedule_failed",
@@ -7742,10 +7752,10 @@ export class AgentManager {
     // Our own continuation turn (and the echoed system-envelope message it
     // produces) must NOT cancel the loop — see TurnRecoveryState.awaitingStart.
     this.cancelRecoveryOnNewTurn(agent.id, event, options);
+    const alreadyFinalized = Boolean(eventTurnId && this.runs.hasFinalizedTurn(agent, eventTurnId));
     if (
-      eventTurnId &&
       isTurnTerminalEvent(event) &&
-      this.runs.hasFinalizedTurn(agent, eventTurnId) &&
+      alreadyFinalized &&
       this.runs.getTurnId(agent.id) !== eventTurnId
     ) {
       return false;
@@ -7786,13 +7796,9 @@ export class AgentManager {
     });
 
     let wakeQueuedFollowUp = false;
-    let turnProducedModelOutput = false;
+    let lastModelItem: AgentTimelineItem | null = null;
     if (isTurnTerminalEvent(event)) {
-      turnProducedModelOutput = this.consumeForegroundTurnOutput(
-        agent.id,
-        options,
-        isForegroundEvent,
-      );
+      lastModelItem = this.consumeForegroundTurnOutput(agent.id, options, isForegroundEvent);
       wakeQueuedFollowUp = this.finalizeStreamTurn({
         agent,
         event,
@@ -7807,14 +7813,8 @@ export class AgentManager {
         timestamp: new Date().toISOString(),
       });
     }
-    if (isTurnTerminalEvent(event)) {
-      await this.tryScheduleTurnRecovery(
-        agent,
-        event,
-        turnProducedModelOutput,
-        options,
-        isForegroundEvent,
-      );
+    if (isTurnTerminalEvent(event) && !alreadyFinalized) {
+      await this.tryScheduleTurnRecovery(agent, event, lastModelItem, options, isForegroundEvent);
     }
     if (wakeQueuedFollowUp) {
       this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -7829,11 +7829,13 @@ export class AgentManager {
     agentId: string,
     options: HandleStreamEventOptions | undefined,
     isForegroundEvent: boolean,
-  ): boolean {
+  ): AgentTimelineItem | null {
     if (options?.fromHistory || !isForegroundEvent) {
-      return false;
+      return null;
     }
-    return this.foregroundTurnProducedOutput.delete(agentId);
+    const item = this.foregroundTurnLastModelItem.get(agentId);
+    this.foregroundTurnLastModelItem.delete(agentId);
+    return item ?? null;
   }
 
   private withNextTurnPending(
@@ -8428,7 +8430,7 @@ export class AgentManager {
       item.type !== "user_message" &&
       !(item.type === "tool_call" && isSyntheticDaemonMessageItem(item))
     ) {
-      this.foregroundTurnProducedOutput.add(agentId);
+      this.foregroundTurnLastModelItem.set(agentId, item);
     }
     const event: AgentStreamEvent = {
       type: "timeline",
@@ -8719,9 +8721,7 @@ export class AgentManager {
     }
     if (event.type === "turn_started") {
       const state = this.turnRecovery.get(agentId);
-      if (state?.awaitingStart) {
-        state.awaitingStart = false;
-      } else {
+      if (state?.turnId !== getAgentStreamEventTurnId(event)) {
         this.cancelScheduledTurnRecovery(agentId);
       }
       return;
@@ -8746,7 +8746,7 @@ export class AgentManager {
   private async maybeScheduleTurnRecovery(
     agent: ActiveManagedAgent,
     terminal: AgentStreamEvent,
-    turnProducedModelOutput: boolean,
+    lastModelItem: AgentTimelineItem | null,
   ): Promise<void> {
     if (
       agent.pendingTurnClaim !== null ||
@@ -8764,19 +8764,22 @@ export class AgentManager {
       return;
     }
 
-    const lastItem = await this.timeline.lastItem({ agentId: agent.id });
+    const scope = { agentId: agent.id };
+    if (terminal.type === "turn_failed" && lastModelItem?.type === "assistant_message") {
+      const text = await this.timeline.lastAssistantMessage(scope, terminal.turnId);
+      if (text !== null) lastModelItem = { ...lastModelItem, text };
+    }
     const decision =
       terminal.type === "turn_failed"
         ? classifyTurnEnding({
             outcome: "failed",
             error: terminal.error,
-            lastTimelineItem: lastItem,
-            turnProducedModelOutput,
+            lastTimelineItem: lastModelItem,
           })
         : classifyTurnEnding({
             outcome: "completed",
-            lastTimelineItem: lastItem,
-            turnProducedModelOutput,
+            intentionalYield: terminal.type === "turn_completed" && terminal.intentionalYield,
+            lastTimelineItem: await this.timeline.lastItem(scope),
           });
 
     if (!decision.retryable) {
@@ -8789,6 +8792,7 @@ export class AgentManager {
       consecutive: 0,
       timer: null,
       awaitingStart: false,
+      turnId: null,
     };
     if (state.timer) {
       return;
@@ -8800,17 +8804,10 @@ export class AgentManager {
     }
     const delayMs = autoContinueDelayMs(state.consecutive - 1);
     this.turnRecovery.set(agent.id, state);
-    await this.recordAndDispatchTimelineItem(
-      agent.id,
-      {
-        type: "assistant_message",
-        text: formatRecoveryScheduledNotice(decision, delayMs, state.consecutive),
-      },
-      agent.provider,
-    );
     state.timer = setTimeout(() => {
       state.timer = null;
       state.awaitingStart = true;
+      state.turnId = null;
       void this.fireTurnRecovery(agent.id).catch(async (error) => {
         this.cancelScheduledTurnRecovery(agent.id);
         this.logger.warn(
@@ -8836,6 +8833,19 @@ export class AgentManager {
         }
       });
     }, delayMs);
+    try {
+      await this.recordAndDispatchTimelineItem(
+        agent.id,
+        {
+          type: "assistant_message",
+          text: formatRecoveryScheduledNotice(decision, delayMs, state.consecutive),
+        },
+        agent.provider,
+      );
+    } catch (error) {
+      this.cancelScheduledTurnRecovery(agent.id);
+      throw error;
+    }
   }
 
   private async fireTurnRecovery(agentId: string): Promise<void> {
@@ -8881,6 +8891,11 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  private hasPendingTurnRecovery(agentId: string): boolean {
+    const state = this.turnRecovery.get(agentId);
+    return Boolean(state?.timer || state?.awaitingStart);
   }
 
   private cancelScheduledTurnRecovery(agentId: string): void {
@@ -9085,6 +9100,10 @@ export class AgentManager {
       timestamp?: string;
     },
   ): void {
+    if (event.type === "turn_completed" && event.intentionalYield) {
+      const { intentionalYield: _intentionalYield, ...completed } = event;
+      event = completed;
+    }
     if (event.type === "timeline") {
       event = {
         ...event,

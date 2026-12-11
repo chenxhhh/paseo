@@ -13002,6 +13002,107 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
   expect(systemErrors[0]?.text).toContain("invalid model id");
 });
 
+async function createTurnRecoveryFixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-manager-turn-recovery-"));
+  const registry = new AgentStorage(join(cwd, "agents"), logger);
+  const prompts: AgentPromptInput[] = [];
+  const session = new (class extends TestAgentSession {
+    override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
+      prompts.push(prompt!);
+      const turnId = `recovery-test-${prompts.length}`;
+      this.pushEvent({ type: "turn_started", provider: "codex", turnId });
+      return { turnId };
+    }
+  })({ provider: "codex", cwd });
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({ clients: { codex: client }, registry, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    vi.useRealTimers();
+    await manager.closeAgent(agent.id);
+    await registry.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const dispatch = await startAgentRun(manager, agent.id, "start", logger);
+  if (dispatch.disposition !== "turn_started") throw new Error("Expected a foreground turn");
+  await dispatch.started;
+  const fail = async (turnId: string) => {
+    session.pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      turnId,
+      error: "429 Too Many Requests",
+    });
+    await manager.flush();
+  };
+  return { agent, manager, prompts, session, fail };
+}
+
+test("a failed stream with a delivered answer keeps its diagnostic without scheduling recovery", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { agent, manager, session, prompts, fail } = await createTurnRecoveryFixture();
+  session.pushEvent({
+    type: "timeline",
+    provider: "codex",
+    turnId: "recovery-test-1",
+    item: { type: "assistant_message", text: "The requested changes are complete." },
+  });
+  await fail("recovery-test-1");
+  expect(await manager.getTimeline(agent.id)).toEqual(
+    expect.arrayContaining([
+      { type: "assistant_message", text: expect.stringContaining("[System Error]") },
+    ]),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(prompts).toEqual(["start"]);
+});
+
+test("Stop cancels a recovery in backoff", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { agent, manager, prompts, fail } = await createTurnRecoveryFixture();
+  await fail("recovery-test-1");
+  expect(await manager.getTimeline(agent.id)).toEqual(
+    expect.arrayContaining([
+      { type: "assistant_message", text: expect.stringContaining("[Auto-continue]") },
+    ]),
+  );
+  await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(prompts).toEqual(["start"]);
+});
+
+test("an abandoned runtime close keeps recovery, and a human echo cancels its next backoff after a synchronous start", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { agent, manager, session, prompts, fail } = await createTurnRecoveryFixture();
+  await fail("recovery-test-1");
+  const candidate = manager
+    .getRuntimeCleanupCandidates()
+    .find((item) => item.agentId === agent.id)!;
+  expect(candidate.isEligible()).toBe(false);
+  await expect(candidate.closeIfEligible(() => false)).resolves.toBe(false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.waitFor(() =>
+    expect(manager.getAgent(agent.id)?.activeForegroundTurnId).toBe("recovery-test-2"),
+  );
+  await fail("recovery-test-2");
+  expect(await manager.getTimeline(agent.id)).toEqual(
+    expect.arrayContaining([
+      { type: "assistant_message", text: expect.stringContaining("retrying in 10s (2/10)") },
+    ]),
+  );
+  session.pushEvent({
+    type: "timeline",
+    provider: "codex",
+    item: { type: "user_message", text: "I will take over." },
+  });
+  await manager.flush();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(prompts).toHaveLength(2);
+});
+
 test("turn_failed surfaces provider code and diagnostic in system error message", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-turn-failed-detail-"));
   const storagePath = join(workdir, "agents");

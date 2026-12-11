@@ -7082,50 +7082,56 @@ lines.on("line", (line) => {
     }
   });
 
-  test("steerActiveTurn queues before denying permissions so immediate end_turn still delivers the steer", async () => {
-    const session = createSession();
-    const resolvers: Array<(value: PromptResponse) => void> = [];
-    const prompt = vi.fn(
-      () =>
-        new Promise<PromptResponse>((resolve) => {
-          resolvers.push(resolve);
-        }),
-    );
+  test.each([
+    ["end_turn", "accepted", 2],
+    ["cancelled", "unavailable", 1],
+  ] as const)(
+    "reports the fate of a steer when permission denial yields %s",
+    async (stopReason, status, promptCount) => {
+      const session = createSession();
+      const resolvers: Array<(value: PromptResponse) => void> = [];
+      const prompt = vi.fn(
+        () =>
+          new Promise<PromptResponse>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
 
-    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
-    asInternals<ACPSessionInternals>(session).connection = {
-      prompt,
-      signal: new AbortController().signal,
-    };
+      asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+      asInternals<ACPSessionInternals>(session).connection = {
+        prompt,
+        signal: new AbortController().signal,
+      };
 
-    const { turnId } = await session.startTurn("first");
-    const internals = asInternals<ACPSessionInternals>(session);
-    internals.pendingPermissions.set("perm-1", {
-      request: { id: "perm-1", provider: "claude-acp", name: "Bash", kind: "tool" },
-      options: [{ optionId: "reject", name: "Reject", kind: "reject_once" }],
-      resolve: () => {
-        // Provider finishes the blocked prompt immediately once the permission is denied.
-        resolvers[0]?.({ stopReason: "end_turn" });
-      },
-      reject: () => undefined,
-      turnId,
-    });
+      const { turnId } = await session.startTurn("first");
+      const internals = asInternals<ACPSessionInternals>(session);
+      internals.pendingPermissions.set("perm-1", {
+        request: { id: "perm-1", provider: "claude-acp", name: "Bash", kind: "tool" },
+        options: [{ optionId: "reject", name: "Reject", kind: "reject_once" }],
+        resolve: () => {
+          // Provider finishes the blocked prompt immediately once the permission is denied.
+          resolvers[0]?.({ stopReason });
+        },
+        reject: () => undefined,
+        turnId,
+      });
 
-    const steerResult = await session.steerActiveTurn("follow-up steer", {
-      expectedTurnId: turnId,
-      clearPendingPermissions: true,
-    });
-    await Promise.resolve();
-    await Promise.resolve();
+      const steerResult = await session.steerActiveTurn("follow-up steer", {
+        expectedTurnId: turnId,
+        clearPendingPermissions: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
 
-    expect(steerResult).toEqual({ status: "accepted" });
-    expect(prompt).toHaveBeenCalledTimes(2);
-    expect(prompt).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        prompt: [{ type: "text", text: "follow-up steer" }],
-      }),
-    );
-  });
+      expect(steerResult).toEqual({ status });
+      expect(prompt).toHaveBeenCalledTimes(promptCount);
+      if (status === "accepted") {
+        expect(prompt).toHaveBeenLastCalledWith(
+          expect.objectContaining({ prompt: [{ type: "text", text: "follow-up steer" }] }),
+        );
+      }
+    },
+  );
 
   test("steerActiveTurn rejects steers received while an interrupt is in flight", async () => {
     vi.useFakeTimers();
@@ -7191,6 +7197,65 @@ lines.on("line", (line) => {
           notice.item.text.includes("not delivered")),
     ).toBe(true);
   });
+
+  test.each(["plan", "ask", "architect"])(
+    "passes an intentional %s yield through to manager recovery",
+    async (mode) => {
+      const session = createSession();
+      const resolvers: Array<(value: PromptResponse) => void> = [];
+      const prompt = vi.fn(() => new Promise<PromptResponse>((resolve) => resolvers.push(resolve)));
+      const internals = asInternals<ACPSessionInternals>(session);
+      internals.sessionId = "session-1";
+      internals.connection = { prompt, signal: new AbortController().signal };
+      const client = new ACPAgentClient({
+        provider: "claude-acp",
+        logger: createTestLogger(),
+        defaultCommand: ["test-acp"],
+        defaultModes: [],
+      });
+      vi.spyOn(client, "isAvailable").mockResolvedValue(true);
+      vi.spyOn(client, "createSession").mockResolvedValue(session);
+      const cwd = await mkdtemp(path.join(tmpdir(), "acp-yield-"));
+      const manager = new AgentManager({
+        clients: { "claude-acp": client },
+        logger: createTestLogger(),
+      });
+      const agent = await manager.createAgent({ provider: "claude-acp", cwd }, undefined, {
+        workspaceId: undefined,
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = manager.runAgent(agent.id, "draft a plan");
+        await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+        await session.sessionUpdate({
+          sessionId: "session-1",
+          update: { sessionUpdate: "current_mode_update", currentModeId: mode },
+        });
+        await session.sessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "plan",
+            entries: [{ content: "Step 1", status: "pending", priority: "medium" }],
+          },
+        });
+        resolvers[0]!({ stopReason: "end_turn" });
+        await run;
+        await manager.flush();
+        expect(await manager.getTimeline(agent.id)).toContainEqual(
+          expect.objectContaining({ type: "todo" }),
+        );
+        expect(await manager.getTimeline(agent.id)).not.toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining("[Auto-continue]") }),
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        await manager.closeAgent(agent.id);
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("does not auto-continue todo plan-yield in plan mode and closes with a message after max retries", async () => {
     const session = createSession();

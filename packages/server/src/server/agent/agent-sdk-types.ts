@@ -460,6 +460,8 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       usage?: AgentUsage;
       turnId?: string;
+      /** The provider deliberately ended the turn to wait for user input. */
+      intentionalYield?: boolean;
       /** Shown on the completed turn's footer. */
       metrics?: AgentMetric[];
       /** True when a claimed replacement or ready queued follow-up is starting next. */

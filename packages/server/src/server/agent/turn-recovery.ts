@@ -36,6 +36,7 @@ export interface TurnRecoveryDecision {
 
 export interface ClassifyTurnEndingInput {
   outcome: "completed" | "failed" | "canceled";
+  intentionalYield?: boolean;
   /** Error text for `outcome === "failed"`. */
   error?: string;
   /** Last timeline item recorded for the agent when the turn settled. */
@@ -210,7 +211,7 @@ function classifyCompletedToolCallEnding(
 export function classifyTurnEnding(input: ClassifyTurnEndingInput): TurnRecoveryDecision {
   const { outcome, error, lastTimelineItem, turnProducedModelOutput = true } = input;
 
-  if (outcome === "canceled") {
+  if (outcome === "canceled" || input.intentionalYield) {
     return { retryable: false };
   }
 

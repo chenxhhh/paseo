@@ -690,6 +690,7 @@ interface QueuedACPSteer {
   prompt: AgentPromptInput;
   messageId: string;
   clientMessageId?: string;
+  status: "queued" | "dispatched" | "discarded";
 }
 
 export type SessionStateResponse = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse;
@@ -2431,34 +2432,44 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     // Queue BEFORE denying permissions so if a denied permission lets the
     // in-flight prompt settle in the same turn, handlePromptResponse picks up
     // this steer instead of finishing the turn out from under us.
-    const steerEntry = {
+    const steerEntry: QueuedACPSteer = {
       prompt,
       messageId: options.clientMessageId ?? randomUUID(),
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      status: "queued",
     };
     this.pendingSteers.push(steerEntry);
     if (this.pendingPermissions.size > 0) {
-      let delivered = false;
       try {
         await this.clearPendingPermissionsForSteer();
-        delivered = !this.pendingSteers.includes(steerEntry);
       } catch (error) {
-        const index = this.pendingSteers.indexOf(steerEntry);
-        if (index !== -1) this.pendingSteers.splice(index, 1);
+        this.discardQueuedSteer(steerEntry);
         throw error;
       }
       if (
-        !delivered &&
-        (this.activeForegroundTurnId !== options.expectedTurnId ||
+        steerEntry.status === "queued" &&
+        (this.closed ||
+          this.activeForegroundTurnId !== options.expectedTurnId ||
           this.retiringForInterrupt ||
           this.activeInterrupt)
       ) {
-        const index = this.pendingSteers.indexOf(steerEntry);
-        if (index !== -1) this.pendingSteers.splice(index, 1);
-        return { status: "unavailable" };
+        this.discardQueuedSteer(steerEntry);
       }
     }
-    return { status: "accepted" };
+    return { status: steerEntry.status === "discarded" ? "unavailable" : "accepted" };
+  }
+
+  private discardQueuedSteer(steer: QueuedACPSteer): void {
+    const index = this.pendingSteers.indexOf(steer);
+    if (index === -1) return;
+    steer.status = "discarded";
+    this.pendingSteers.splice(index, 1);
+  }
+
+  private discardQueuedSteers(): number {
+    const discarded = this.pendingSteers.splice(0);
+    for (const steer of discarded) steer.status = "discarded";
+    return discarded.length;
   }
 
   private async clearPendingPermissionsForSteer(): Promise<void> {
@@ -2487,6 +2498,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.fallbackAssistantMessageId = null;
     this.lastTimelineItem = null;
     this.emitSubmittedUserMessage(steer.prompt, steer.messageId, turnId, steer.clientMessageId);
+    steer.status = "dispatched";
     this.dispatchPrompt(turnId, steer.prompt, steer.messageId);
   }
 
@@ -3336,7 +3348,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.subscribers.clear();
     this.connection = null;
     this.child = null;
-    this.pendingSteers.length = 0;
+    this.discardQueuedSteers();
     this.activeForegroundTurnId = null;
   }
 
@@ -4213,7 +4225,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    if (this.shouldResumeAfterPlanYield(response.stopReason)) {
+    const intentionalYield =
+      response.stopReason === "end_turn" &&
+      /(?:^|[-_:\s])(plan|ask|architect)(?:$|[-_:\s])/i.test(this.currentMode ?? "");
+    if (!intentionalYield && this.shouldResumeAfterPlanYield(response.stopReason)) {
       this.planYieldContinues += 1;
       this.lastTimelineItem = null;
       this.dispatchPrompt(turnId, ACP_PLAN_YIELD_CONTINUE_PROMPT, randomUUID());
@@ -4221,6 +4236,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     if (
+      !intentionalYield &&
       response.stopReason === "end_turn" &&
       this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES &&
       this.lastTimelineItem?.type === "todo" &&
@@ -4242,18 +4258,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       provider: this.provider,
       usage: this.currentTurnUsage,
       turnId,
+      ...(intentionalYield ? { intentionalYield } : {}),
     });
   }
 
   private shouldResumeAfterPlanYield(stopReason: PromptResponse["stopReason"]): boolean {
     const promptStillLive = !this.closed && this.connection != null && this.sessionId != null;
     if (stopReason !== "end_turn" || !promptStillLive) {
-      return false;
-    }
-    if (
-      this.currentMode &&
-      /(?:^|[-_:\s])(plan|ask|architect)(?:$|[-_:\s])/i.test(this.currentMode)
-    ) {
       return false;
     }
     if (this.planYieldContinues >= MAX_ACP_PLAN_YIELD_CONTINUES) {
@@ -4395,8 +4406,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.activeForegroundTurnId = null;
     this.fallbackAssistantMessageId = null;
     // A steer is only deliverable inside the turn it was admitted to.
-    const undeliveredCount = this.pendingSteers.length;
-    this.pendingSteers.length = 0;
+    const undeliveredCount = this.discardQueuedSteers();
     if (event.type === "turn_failed" && undeliveredCount > 0) {
       this.pushEvent({
         type: "timeline",
