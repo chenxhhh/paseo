@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeWorkspaceDescriptor } from "@/stores/session-store";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import { buildWorkspaceAgentActivityIndex } from "@/utils/workspace-agent-activity";
@@ -71,6 +72,36 @@ describe("createSidebarWorkspaceEntry forge threading", () => {
       workspace: workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42"),
     });
     expect(entry.prHint).toMatchObject({ number: 42, forge: "github" });
+  });
+});
+
+describe("createSidebarWorkspaceEntry branch", () => {
+  it.each([
+    { gitRuntime: undefined, expected: "saved-branch" },
+    { gitRuntime: { currentBranch: null }, expected: null },
+    { gitRuntime: { currentBranch: "live-branch" }, expected: "live-branch" },
+  ])("uses $expected with git runtime $gitRuntime", ({ gitRuntime, expected }) => {
+    const descriptor = normalizeWorkspaceDescriptor({
+      id: "ws-branch",
+      projectId: "proj",
+      projectDisplayName: "repo",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo/checkout",
+      projectKind: "git",
+      workspaceKind: "checkout",
+      name: "checkout",
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      archivingAt: null,
+      scripts: [],
+      branch: "saved-branch",
+      gitRuntime,
+    });
+
+    expect(
+      createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor }).currentBranch,
+    ).toBe(expected);
   });
 });
 

@@ -154,6 +154,8 @@ export function createSidebarWorkspaceEntry(input: {
 }): SidebarWorkspaceEntry {
   const projectViewKey = input.projectViewKey ?? input.workspace.projectId;
   const effectiveStatus = deriveEffectiveWorkspaceStatus(input);
+  const { branch, gitRuntime } = input.workspace;
+  const currentBranch = normalizeCurrentBranch(gitRuntime ? gitRuntime.currentBranch : branch);
   return {
     workspaceKey: `${input.serverId}:${input.workspace.id}`,
     serverId: input.serverId,
@@ -172,7 +174,7 @@ export function createSidebarWorkspaceEntry(input: {
     pinnedAt: input.workspace.pinnedAt,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
     userStatus: input.workspace.userStatus ?? null,
-    currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
+    currentBranch,
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
     waitingOn: input.workspace.waitingOn ?? 0,

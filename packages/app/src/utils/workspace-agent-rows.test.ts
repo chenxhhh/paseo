@@ -140,6 +140,29 @@ describe("workspace agent rows index", () => {
     expect(index.get("ws-1")?.[0]?.bucket).toBe("needs_input");
   });
 
+  it("shows a pending next turn as running and an idle agent with dependencies as waiting", () => {
+    const pending = agent({
+      id: "pending",
+      workspaceId: "ws-1",
+      updatedAt: "2026-05-01T10:00:00.000Z",
+    });
+    const waiting = agent({
+      id: "waiting",
+      workspaceId: "ws-1",
+      updatedAt: "2026-05-01T09:00:00.000Z",
+    });
+    const index = buildWorkspaceAgentRowsIndex(
+      new Map<string, Agent>([
+        [pending.id, { ...pending, turn: { phase: "pending_next", cancellationRequestId: null } }],
+        [waiting.id, { ...waiting, waitingOn: 3 }],
+      ]),
+    );
+    expect(index.get("ws-1")).toMatchObject([
+      { agentId: "pending", bucket: "running" },
+      { agentId: "waiting", bucket: "waiting" },
+    ]);
+  });
+
   it("preserves row identity when nothing shown changed", () => {
     const agents = new Map([
       [

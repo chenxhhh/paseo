@@ -1,6 +1,7 @@
 import type { Agent } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
-import { deriveSidebarStateBucket, type SidebarStateBucket } from "./sidebar-agent-state";
+import type { SidebarStateBucket } from "./sidebar-agent-state";
+import { deriveWorkspaceAgentBucket } from "./workspace-agent-activity";
 
 /**
  * One root agent worth showing under a workspace row: the sidebar's status dot already
@@ -16,11 +17,6 @@ export interface WorkspaceAgentRowSummary {
 }
 
 export type WorkspaceAgentRowsIndex = ReadonlyMap<string, readonly WorkspaceAgentRowSummary[]>;
-
-function workspaceAgentStatus(agent: Agent): Agent["status"] {
-  if (agent.turn.phase === "open") return "running";
-  return agent.status === "running" ? "idle" : agent.status;
-}
 
 export function buildWorkspaceAgentRowsIndex(
   agents: ReadonlyMap<string, Agent>,
@@ -39,13 +35,7 @@ export function buildWorkspaceAgentRowsIndex(
       continue;
     }
 
-    const bucket = deriveSidebarStateBucket({
-      status: workspaceAgentStatus(agent),
-      backgroundWork: agent.backgroundWork,
-      pendingPermissionCount: agent.pendingPermissions.length,
-      requiresAttention: agent.requiresAttention,
-      attentionReason: agent.attentionReason,
-    });
+    const bucket = deriveWorkspaceAgentBucket(agent);
     if (bucket === "done") {
       continue;
     }

@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusRing } from "@/components/status-ring";
+import { getStatusDotColor } from "@/utils/status-dot-color";
 import { formatCompactTimeAgo } from "@/utils/time";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceAgentRowSummary } from "@/utils/workspace-agent-rows";
@@ -100,15 +101,18 @@ function AgentActivityRow({
 // Per-bucket dot colors, prebuilt — `useUnistyles` is a restricted import, so the
 // theme read happens once here rather than in every row.
 const themedDots = StyleSheet.create((theme) => ({
-  needsInput: { backgroundColor: theme.colors.statusDotWarning },
-  failed: { backgroundColor: theme.colors.statusDotDanger },
-  attention: { backgroundColor: theme.colors.statusDotSuccess },
+  needsInput: { backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined },
+  failed: { backgroundColor: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined },
+  attention: { backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined },
+  waiting: { backgroundColor: getStatusDotColor({ theme, bucket: "waiting" }) ?? undefined },
 }));
 
 function activityDotStyle(bucket: WorkspaceAgentRowSummary["bucket"]) {
   switch (bucket) {
     case "needs_input":
       return themedDots.needsInput;
+    case "waiting":
+      return themedDots.waiting;
     case "failed":
       return themedDots.failed;
     case "attention":

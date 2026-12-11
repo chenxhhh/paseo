@@ -146,44 +146,39 @@ export function WorktreeGroupSection({
   return (
     <View>
       <WorktreeGroupHeader group={group} collapsed={collapsed} onToggle={handleToggleCollapsed} />
-      {collapsed ? null : (
-        <>
-          {manualSort ? (
-            <View testID={`sidebar-worktree-group-rows-${group.key}`}>
-              {leadingRow}
-              <DraggableList
-                data={visibleItems}
-                keyExtractor={workspaceKeyExtractor}
-                renderItem={renderItem}
-                onDragEnd={onDragEnd}
-                extraData={extraData}
-                scrollEnabled={false}
-                useDragHandle
-                nestable={useNestable}
-                simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostPresented}
-                containerStyle={styles.workspaceListContainer}
-              />
-            </View>
-          ) : (
-            <View
-              testID={`sidebar-worktree-group-rows-${group.key}`}
-              style={styles.workspaceListContainer}
-            >
-              {leadingRow}
-              {visibleItems.map((item) => renderStaticItem(item))}
-            </View>
-          )}
-          {canToggle ? (
-            <SidebarShowMoreLink
-              expanded={expanded}
-              hiddenCount={hiddenCount}
-              onPress={toggleExpanded}
-              testID={`sidebar-worktree-group-show-more-${group.key}`}
+      {!collapsed || leadingRow ? (
+        <View
+          testID={`sidebar-worktree-group-rows-${group.key}`}
+          style={manualSort ? undefined : styles.workspaceListContainer}
+        >
+          {leadingRow}
+          {!collapsed && manualSort ? (
+            <DraggableList
+              data={visibleItems}
+              keyExtractor={workspaceKeyExtractor}
+              renderItem={renderItem}
+              onDragEnd={onDragEnd}
+              extraData={extraData}
+              scrollEnabled={false}
+              useDragHandle
+              nestable={useNestable}
+              simultaneousGestureRef={parentGestureRef}
+              gestureHostPresented={dragGestureHostPresented}
+              containerStyle={styles.workspaceListContainer}
             />
-          ) : null}
-        </>
-      )}
+          ) : (
+            visibleItems.map((item) => renderStaticItem(item))
+          )}
+        </View>
+      ) : null}
+      {canToggle ? (
+        <SidebarShowMoreLink
+          expanded={expanded}
+          hiddenCount={hiddenCount}
+          onPress={toggleExpanded}
+          testID={`sidebar-worktree-group-show-more-${group.key}`}
+        />
+      ) : null}
     </View>
   );
 }

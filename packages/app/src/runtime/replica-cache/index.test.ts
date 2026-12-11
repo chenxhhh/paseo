@@ -1511,7 +1511,7 @@ it("heals cached user_message rows whose stored id collided on a shared provider
   ]);
 });
 
-it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
+it("retains workspace metadata and branch across replica-cache reload and invalidates pre-metadata rows", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
   const checkpoint: DirectoryCheckpoint = {
@@ -1522,6 +1522,7 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   const baseline = directory(checkpoint);
   const withMetadata = normalizeWorkspaceDescriptor({
     ...workspacePayload(),
+    branch: "saved-branch",
     metadata: {
       issues: ["https://github.com/getpaseo/paseo/issues/42"],
       body: "Persisted across app restart",
@@ -1533,6 +1534,7 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
 
   const restoredDirectory = await createCache(storage).readDirectory(SERVER_ID);
   const restoredWorkspace = restoredDirectory.workspaces.get(withMetadata.id);
+  expect(restoredWorkspace?.branch).toBe("saved-branch");
   expect(restoredWorkspace?.metadata).toEqual({
     issues: ["https://github.com/getpaseo/paseo/issues/42"],
     body: "Persisted across app restart",

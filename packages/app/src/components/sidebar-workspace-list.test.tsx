@@ -709,7 +709,7 @@ describe("sidebar project worktree grouping", () => {
     };
   }
 
-  function buildGroupingList(includeMain = true) {
+  function buildGroupingList(includeMain = true, separateOtherProject = false) {
     const main = groupingWorkspace({
       id: "a-main",
       kind: "local_checkout",
@@ -722,6 +722,13 @@ describe("sidebar project worktree grouping", () => {
       slug: "feature",
       branch: "feature",
     });
+    const featureSibling = groupingWorkspace({
+      id: "a-feature-sibling",
+      kind: "worktree",
+      directory: featureDirectory,
+      slug: "feature",
+      branch: "feature",
+    });
     const other = groupingWorkspace({
       id: "a-other",
       kind: "worktree",
@@ -729,7 +736,9 @@ describe("sidebar project worktree grouping", () => {
       slug: "other",
       branch: "other-branch",
     });
-    const descriptors = includeMain ? [main, feature, other] : [feature, other];
+    const descriptors = includeMain
+      ? [main, feature, featureSibling, other]
+      : [feature, featureSibling, other];
     const entries = descriptors.map((descriptor) =>
       createSidebarWorkspaceEntry({ serverId: SERVER_ID, workspace: descriptor }),
     );
@@ -746,7 +755,7 @@ describe("sidebar project worktree grouping", () => {
           worktreeSupport: "supported",
         },
       ],
-      workspaces: entries.map((entry) => ({
+      workspaces: entries.slice(0, separateOtherProject ? -1 : entries.length).map((entry) => ({
         workspaceKey: entry.workspaceKey,
         serverId: entry.serverId,
         workspaceId: entry.workspaceId,
@@ -759,9 +768,20 @@ describe("sidebar project worktree grouping", () => {
         name: entry.name,
       })),
     };
+    const otherEntry = entries.find((entry) => entry.workspaceId === other.id)!;
+    const projects = [project];
+    if (separateOtherProject) {
+      const otherViewKey = "project-b";
+      projects.push({
+        ...project,
+        viewKey: otherViewKey,
+        projectName: "Project B",
+        workspaces: [{ ...otherEntry, projectViewKey: otherViewKey }],
+      });
+    }
     return {
       descriptors,
-      project,
+      projects,
       workspaceEntriesByKey: new Map(entries.map((entry) => [entry.workspaceKey, entry])),
       featureGroupKey: worktreeGroupCollapseKey(viewKey, featureDirectory),
       otherGroupKey: worktreeGroupCollapseKey(viewKey, otherDirectory),
@@ -770,21 +790,22 @@ describe("sidebar project worktree grouping", () => {
 
   function GroupingListHarness({
     grouping,
+    collapsedProjectKeys,
     collapsedWorkspaceGroupKeys,
     onToggleWorktreeGroupCollapsed,
   }: {
     grouping: ReturnType<typeof buildGroupingList>;
+    collapsedProjectKeys: ReadonlySet<string>;
     collapsedWorkspaceGroupKeys: ReadonlySet<string>;
     onToggleWorktreeGroupCollapsed: (key: string) => void;
   }) {
     const workspaceGroups = React.useMemo(() => [] as never[], []);
     const projectIconTargets = React.useMemo(() => [] as never[], []);
-    const projects = React.useMemo(() => [grouping.project], [grouping.project]);
+    const { projects } = grouping;
     const pinnedGroups = React.useMemo(
       () => ({ pinnedChats: [] as never[], unpinnedProjects: projects }),
       [projects],
     );
-    const collapsedProjectKeys = React.useMemo(() => new Set<string>(), []);
     const shortcutIndexByWorkspaceKey = React.useMemo(() => new Map<string, number>(), []);
     const entriesStore = React.useMemo(
       () => ({
@@ -818,12 +839,18 @@ describe("sidebar project worktree grouping", () => {
 
   function renderList(
     input: {
+      collapsedProjectKeys?: ReadonlySet<string>;
       collapsedWorkspaceGroupKeys?: ReadonlySet<string>;
       onToggleWorktreeGroupCollapsed?: (key: string) => void;
       includeMain?: boolean;
+      separateOtherProject?: boolean;
+      activeWorkspaceId?: string;
     } = {},
   ): ReturnType<typeof buildGroupingList> {
-    const grouping = buildGroupingList(input.includeMain ?? true);
+    const grouping = buildGroupingList(input.includeMain, input.separateOtherProject);
+    if (input.activeWorkspaceId) {
+      pathnameState.value = `/h/${SERVER_ID}/workspace/${input.activeWorkspaceId}`;
+    }
     initializeSidebarState(grouping.descriptors);
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -841,6 +868,7 @@ describe("sidebar project worktree grouping", () => {
             <SidebarModelProvider>
               <GroupingListHarness
                 grouping={grouping}
+                collapsedProjectKeys={input.collapsedProjectKeys ?? new Set<string>()}
                 collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
                 onToggleWorktreeGroupCollapsed={onToggleWorktreeGroupCollapsed}
               />
@@ -981,6 +1009,38 @@ describe("sidebar project worktree grouping", () => {
       useSidebarSelectionStore.getState().exit();
     });
   });
+
+  it.each([
+    { containerType: "subgroup", expectedIds: ["a-main", "a-feature", "a-other"] },
+    { containerType: "project", expectedIds: ["a-feature", "a-other"] },
+  ])(
+    "keeps the active subgroup row in the rendered range when its $containerType is collapsed",
+    ({ containerType, expectedIds }) => {
+      const { featureGroupKey } = buildGroupingList();
+      const collapseProject = containerType === "project";
+      renderList({
+        activeWorkspaceId: "a-feature",
+        collapsedProjectKeys: new Set(collapseProject ? [viewKey] : []),
+        collapsedWorkspaceGroupKeys: new Set(collapseProject ? [] : [featureGroupKey]),
+        separateOtherProject: collapseProject,
+      });
+      const rowPrefix = "sidebar-workspace-row-";
+      const renderedKeys = Array.from(
+        container!.querySelectorAll(`[data-testid^="${rowPrefix}"]`),
+        (row) => row.getAttribute("data-testid")!.slice(rowPrefix.length),
+      );
+      expect(renderedKeys).toEqual(expectedIds.map((id) => `${SERVER_ID}:${id}`));
+
+      act(() => {
+        useSidebarSelectionStore.getState().enter(`${SERVER_ID}:${expectedIds[0]}`);
+        useSidebarSelectionStore.getState().pressWorkspace(`${SERVER_ID}:a-other`, { range: true });
+      });
+      const { selectedKeys, rangeBaseKeys } = useSidebarSelectionStore.getState();
+      expect([...selectedKeys]).toEqual(renderedKeys);
+      expect(rangeBaseKeys).toEqual(new Set([renderedKeys[0]]));
+      act(() => useSidebarSelectionStore.getState().exit());
+    },
+  );
 });
 
 describe("sidebar project branch grouping", () => {

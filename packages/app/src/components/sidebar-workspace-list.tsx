@@ -1694,7 +1694,7 @@ function ProjectBlock({
     canToggle: canToggleWorkspaces,
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
-    items: grouping.ungrouped,
+    items: collapsed ? project.workspaces : grouping.ungrouped,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
     collapsed,
@@ -2442,9 +2442,11 @@ function ProjectModeList({
           collapsed,
           policy,
         });
-        if (leadingItem) keys.push(leadingItem.workspaceKey);
+        if (leadingItem && entriesByKey.has(leadingItem.workspaceKey)) {
+          keys.push(leadingItem.workspaceKey);
+        }
         for (const item of visibleItems) {
-          keys.push(item.workspaceKey);
+          if (entriesByKey.has(item.workspaceKey)) keys.push(item.workspaceKey);
         }
       };
       for (const project of current.unpinnedProjects) {
@@ -2464,11 +2466,11 @@ function ProjectModeList({
           pushLimited(grouping.ungrouped, current.expandedProjectKeys.has(project.viewKey));
         }
         for (const group of [...grouping.branchGroups, ...grouping.worktreeGroups]) {
-          if (current.collapsedWorkspaceGroupKeys.has(group.key)) {
-            pushLimited(group.workspaces, current.expandedProjectKeys.has(group.key), true);
-            continue;
-          }
-          pushLimited(group.workspaces, current.expandedProjectKeys.has(group.key));
+          pushLimited(
+            group.workspaces,
+            current.expandedProjectKeys.has(group.key),
+            current.collapsedWorkspaceGroupKeys.has(group.key),
+          );
         }
       }
       return keys;
