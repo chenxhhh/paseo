@@ -19,6 +19,7 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
+import { waitForDeferredWorktreePreparation } from "../../utils/worktree.js";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
@@ -6159,6 +6160,7 @@ export class AgentManager {
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
     if (!run) {
       if (agent.pendingTurnClaim === "queued_follow_up") {
+        if (cause === "stop") this.cancelScheduledTurnRecovery(agentId);
         return this.cancelPendingFollowUpClaim(agent, cause);
       }
       if (cause === "stop" && this.hasPendingTurnRecovery(agentId)) {
@@ -9204,6 +9206,7 @@ export class AgentManager {
       // an archived agent's history runs nothing, and must survive the worktree it ran in
       // being removed when its workspace was archived.
       if (options.purpose !== "history") {
+        await waitForDeferredWorktreePreparation(normalized.cwd);
         await assertUsableWorkingDirectory(normalized.cwd);
       }
     }

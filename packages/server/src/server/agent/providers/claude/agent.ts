@@ -2598,6 +2598,14 @@ class ClaudeContextUsageState {
   }
 }
 
+function findMissingResumedConversation(
+  line: string,
+  expectedSessionId: string | null,
+): string | null {
+  const match = line.match(/No conversation found with session ID:\s*(.+)$/);
+  return match && match[1]?.trim() === expectedSessionId ? match[0] : null;
+}
+
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
@@ -4821,6 +4829,7 @@ class ClaudeAgentSession implements AgentSession {
         "Claude resumed session no longer exists on idle runtime exit; invalidating persisted session",
       );
       this.invalidateMissingResumedSession();
+      this.failRunningRuntimeTasks();
       return;
     }
     // The failure goes first: an idle agent whose background work just ended
@@ -5221,13 +5230,9 @@ class ClaudeAgentSession implements AgentSession {
     if (!text || !expectedSessionId) {
       return false;
     }
-    for (const line of text.split(/\r?\n/)) {
-      const match = line.trim().match(/No conversation found with session ID:\s*(.+)$/);
-      if (match && match[1]?.trim() === expectedSessionId) {
-        return true;
-      }
-    }
-    return false;
+    return text
+      .split(/\r?\n/)
+      .some((line) => findMissingResumedConversation(line, expectedSessionId));
   }
 
   /**
@@ -6037,11 +6042,7 @@ class ClaudeAgentSession implements AgentSession {
       if (typeof entry !== "string") {
         continue;
       }
-      const match = entry.match(/^No conversation found with session ID:\s*(.+)$/);
-      if (!match) {
-        continue;
-      }
-      if (match[1]?.trim() === this.claudeSessionId) {
+      if (findMissingResumedConversation(entry, this.claudeSessionId) === entry) {
         return entry.trim();
       }
     }

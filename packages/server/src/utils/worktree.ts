@@ -29,6 +29,7 @@ import {
 } from "@getpaseo/protocol/paseo-config-schema";
 import {
   createPaseoWorktreeChangeRequestHint,
+  findGitRootForCwd,
   hasPaseoWorktreeMetadata,
   findPaseoWorktreeRootForCwd,
   normalizeBaseRefName,
@@ -37,6 +38,7 @@ import {
   type PaseoWorktreeUntrustedSource,
   readPaseoWorktreeMetadata,
   readPaseoWorktreeRuntimePort,
+  setDeferredWorktreePreparation,
   UntrustedWorktreeSourceSchema,
   writePaseoWorktreeMetadata,
   writePaseoWorktreeRuntimeMetadata,
@@ -337,6 +339,7 @@ export interface CreateWorktreeOptions {
   paseoHome?: string;
   worktreesRoot?: string;
   worktreePath?: string;
+  finalizeDeferredWorktree?: () => Promise<void>;
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
@@ -1982,6 +1985,7 @@ async function createWorktreeAtRepositoryRoot({
   paseoHome,
   worktreesRoot,
   worktreePath: explicitWorktreePath,
+  finalizeDeferredWorktree,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
 > {
@@ -2044,15 +2048,20 @@ async function createWorktreeAtRepositoryRoot({
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
         : {}),
+      ...(deferredCheckout ? { deferredPreparation: { status: "pending" } } : {}),
     });
-
-    await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });
 
     if (deferredCheckout) {
       scheduleDeferredWorktreePreparation({
         worktreePath,
         gitTimeout: resolveDeferredWorktreeMaterializeTimeoutMs(),
+        finalize: async () => {
+          await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });
+          await finalizeDeferredWorktree?.();
+        },
       });
+    } else {
+      await seedPaseoConfigFile({ sourceCwd: cwd, targetCwd: worktreePath });
     }
 
     return {
@@ -2611,35 +2620,7 @@ async function resolveWorktreeMetadata(options: {
 
 const deferredWorktreePreparations = new Map<string, Promise<void>>();
 
-export function normalizeDeferredWorktreeKey(worktreePath: string): string {
-  const resolved = resolve(worktreePath);
-  const compareAsWindows = process.platform === "win32" || /^[a-zA-Z]:[\\/]/.test(resolved);
-  return compareAsWindows ? resolved.toLowerCase() : resolved;
-}
-
-export function findPendingDeferredWorktree<T>(
-  map: ReadonlyMap<string, T>,
-  targetPath: string,
-): T | undefined {
-  if (map.size === 0) {
-    return undefined;
-  }
-  const key = normalizeDeferredWorktreeKey(targetPath);
-  const exact = map.get(key);
-  if (exact !== undefined) {
-    return exact;
-  }
-  const prefix = `${key.replace(/[\\/]+$/, "")}${sep}`;
-  for (const [rootKey, value] of map.entries()) {
-    const rootPrefix = `${rootKey.replace(/[\\/]+$/, "")}${sep}`;
-    if (key.startsWith(rootPrefix) || rootKey.startsWith(prefix)) {
-      return value;
-    }
-  }
-  return undefined;
-}
-
-export async function withDeferredCheckoutTimeout(
+async function withDeferredCheckoutTimeout(
   pending: Promise<void>,
   timeoutMs: number,
 ): Promise<void> {
@@ -2665,23 +2646,19 @@ export async function withDeferredCheckoutTimeout(
 function scheduleDeferredWorktreePreparation(options: {
   worktreePath: string;
   gitTimeout: number;
+  finalize: () => Promise<void>;
 }): void {
   const { worktreePath } = options;
-  const worktreeKey = normalizeDeferredWorktreeKey(worktreePath);
-  const task = materializeDeferredWorktree(options).catch((error: unknown) => {
-    process.emitWarning(
-      `Deferred worktree checkout failed for ${worktreePath}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      "PaseoWarning",
-    );
-    throw error;
-  });
-  // Swallow the rejection on this copy so an unobserved background task cannot crash the process,
-  // while the map still hands the rejecting promise to explicit waiters.
+  const worktreeKey = normalizePathForIdentity(worktreePath);
+  const task = prepareDeferredWorktree(options);
   deferredWorktreePreparations.set(worktreeKey, task);
-  task
-    .catch(() => undefined)
+  void task
+    .catch((error: unknown) => {
+      process.emitWarning(
+        `Deferred worktree preparation failed for ${worktreePath}: ${error}`,
+        "PaseoWarning",
+      );
+    })
     .finally(() => {
       if (deferredWorktreePreparations.get(worktreeKey) === task) {
         deferredWorktreePreparations.delete(worktreeKey);
@@ -2689,30 +2666,57 @@ function scheduleDeferredWorktreePreparation(options: {
     });
 }
 
-async function materializeDeferredWorktree(options: {
+async function prepareDeferredWorktree(options: {
   worktreePath: string;
   gitTimeout: number;
+  finalize: () => Promise<void>;
 }): Promise<void> {
-  // `--no-checkout` leaves HEAD pointing at the target branch with an empty index, so a hard reset
-  // to HEAD is what actually writes the files. No local edits can exist yet, so this is safe.
-  // Setup is not run here: it belongs to the workspace workflow, which awaits
-  // `waitForDeferredWorktreePreparation` before launching commands.
-  await runGitCommand(["reset", "--hard", "HEAD"], {
-    cwd: options.worktreePath,
-    timeout: options.gitTimeout,
-  });
+  const { worktreePath } = options;
+  try {
+    // `--no-checkout` registers an empty working tree. This reset materializes it.
+    await runGitCommand(["reset", "--hard", "HEAD"], {
+      cwd: worktreePath,
+      timeout: options.gitTimeout,
+    });
+    await options.finalize();
+    await setDeferredWorktreePreparation(worktreePath, { status: "ready" });
+  } catch (error) {
+    try {
+      await setDeferredWorktreePreparation(worktreePath, {
+        status: "failed",
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 4096),
+      });
+    } catch (persistenceError) {
+      // If writing the failure is interrupted, the durable pending state still blocks execution.
+      throw new Error(`Failed to persist worktree preparation for ${worktreePath}: ${error}`, {
+        cause: persistenceError,
+      });
+    }
+    throw error;
+  }
 }
 
-/** Resolves once a deferred worktree finished materialising (immediately if it already had). */
+/** Resolves once checkout and finalization finish. An interrupted preparation remains unusable. */
 export async function waitForDeferredWorktreePreparation(
   worktreePath: string,
   timeoutMs = DEFAULT_DEFERRED_WORKTREE_MATERIALIZE_TIMEOUT_MS,
 ): Promise<void> {
-  const pending = findPendingDeferredWorktree(deferredWorktreePreparations, worktreePath);
-  if (!pending) {
+  const root = await findGitRootForCwd(worktreePath);
+  if (!root) return;
+  const key = normalizePathForIdentity(root);
+  const pending = deferredWorktreePreparations.get(key);
+  if (pending) {
+    await withDeferredCheckoutTimeout(pending, timeoutMs);
     return;
   }
-  await withDeferredCheckoutTimeout(pending, timeoutMs);
+  const metadata = await readPaseoWorktreeMetadata(root);
+  const preparation = metadata?.deferredPreparation;
+  if (preparation?.status === "failed") throw new Error(preparation.error);
+  if (preparation?.status === "pending") {
+    throw new Error(
+      `Worktree preparation was interrupted: ${root}. Recreate the worktree to use it.`,
+    );
+  }
 }
 
 interface ResolveWorktreeSourcePlanOptions {

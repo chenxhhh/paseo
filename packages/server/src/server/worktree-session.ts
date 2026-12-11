@@ -366,14 +366,6 @@ export async function createPaseoWorktreeWorkflow(
     return createdWorktree;
   }
 
-  // Capture deferred checkout promise synchronously before setTimeout(..., 0) so a
-  // fast settlement or rejection still gates post-checkout branch naming and git warming.
-  const deferredReady =
-    createdWorktree.worktree.preparation === "pending"
-      ? waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath)
-      : null;
-  deferredReady?.catch(() => undefined);
-
   setTimeout(() => {
     const triggerPostCheckoutWarmup = () => {
       if (input.firstAgentContext) {
@@ -389,8 +381,11 @@ export async function createPaseoWorktreeWorkflow(
         );
       });
     };
-    if (deferredReady) {
-      void deferredReady.then(triggerPostCheckoutWarmup, () => undefined);
+    if (createdWorktree.worktree.preparation === "pending") {
+      void waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath).then(
+        triggerPostCheckoutWarmup,
+        () => undefined,
+      );
     } else {
       triggerPostCheckoutWarmup();
     }

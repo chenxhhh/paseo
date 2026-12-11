@@ -238,40 +238,54 @@ describe("Claude runtime exit", () => {
     }
   });
 
-  test.each([0, 1])("fails a running workflow on idle exit with code %i", async (code) => {
-    let capturedOptions: Options | undefined;
-    const queryFactory = vi.fn(({ options, prompt }: ClaudeQueryInput) => {
-      capturedOptions = options;
-      return createAcknowledgingQuery(prompt, RUNNING_WORKFLOW_TURN_EVENTS);
-    });
-    const child = createChildProcessStub();
-    vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
+  test.each([
+    { code: 0, staleResume: false },
+    { code: 1, staleResume: false },
+    { code: 1, staleResume: true },
+  ])(
+    "fails a running workflow on idle exit ($code, stale resume $staleResume)",
+    async ({ code, staleResume }) => {
+      let capturedOptions: Options | undefined;
+      const queryFactory = vi.fn(({ options, prompt }: ClaudeQueryInput) => {
+        capturedOptions = options;
+        return createAcknowledgingQuery(prompt, RUNNING_WORKFLOW_TURN_EVENTS);
+      });
+      const child = createChildProcessStub();
+      vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
 
-    try {
-      await session.run("run a workflow in the background");
-      await expect.poll(() => session.canStopRuntime?.()).toBe(true);
-      capturedOptions?.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
-      child.emit("exit", code, null);
+      try {
+        await session.run("run a workflow in the background");
+        await expect.poll(() => session.canStopRuntime?.()).toBe(true);
+        capturedOptions?.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+        if (staleResume) {
+          capturedOptions?.stderr?.(
+            "No conversation found with session ID: claude-runtime-exit-session\n",
+          );
+        }
+        child.emit("exit", code, null);
 
-      expect(events.some((event) => event.type === "turn_failed")).toBe(true);
-      const workflowUpserts = events
-        .filter((event) => event.type === "provider_subagent")
-        .map((event) => event.event)
-        .filter((event) => event.type === "upsert" && event.id === "toolu_workflow");
-      expect(workflowUpserts[0]).toMatchObject({ title: "Workflow", status: "running" });
-      expect(workflowUpserts.at(-1)).toMatchObject({ status: "failed" });
-    } finally {
-      await session.close();
-    }
-  });
+        expect(events.some((event) => event.type === "turn_failed")).toBe(!staleResume);
+        if (staleResume) expect(session.describePersistence()).toBeNull();
+        expect(events.at(-1)).toMatchObject({ type: "background_work", items: null });
+        const workflowUpserts = events
+          .filter((event) => event.type === "provider_subagent")
+          .map((event) => event.event)
+          .filter((event) => event.type === "upsert" && event.id === "toolu_workflow");
+        expect(workflowUpserts[0]).toMatchObject({ title: "Workflow", status: "running" });
+        expect(workflowUpserts.at(-1)).toMatchObject({ status: "failed" });
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   test("stays quiet when the process exits during an intentional teardown", async () => {
     let capturedOptions: Options | undefined;

@@ -52,19 +52,25 @@ jobs:
 
       - name: Resolve release tag
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             tag="${GITHUB_REF_NAME}"
           else
-            tag="${{ inputs.tag }}"
+            tag="$INPUT_TAG"
           fi
           if [ -z "$tag" ]; then
             app_version="$(node -p "require('./packages/app/package.json').version")"
-            tag="apk-v${app_version}-${{ github.run_number }}"
+            tag="apk-v${app_version}-${GITHUB_RUN_NUMBER}"
+          fi
+          if [[ ! "$tag" =~ ^apk-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]]; then
+            echo "Release tag must use apk-vMAJOR.MINOR.PATCH with an optional prerelease suffix." >&2
+            exit 1
           fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-          case "$tag" in
+          case "${tag#apk-}" in
             *-*) echo "IS_PRERELEASE=true" >> "$GITHUB_ENV" ;;
             *) echo "IS_PRERELEASE=false" >> "$GITHUB_ENV" ;;
           esac

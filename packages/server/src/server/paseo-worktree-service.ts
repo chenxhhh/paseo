@@ -15,16 +15,13 @@ import {
 } from "./worktree-core.js";
 import {
   type CreatedWorktree,
-  findPendingDeferredWorktree,
   mapWorkspaceRelativeCwdToWorktree,
-  normalizeDeferredWorktreeKey,
   rollbackCreatedPaseoWorktree,
   seedPaseoConfigFile,
   validateBranchSlug,
-  waitForDeferredWorktreePreparation,
-  withDeferredCheckoutTimeout,
   type WorktreeConfig,
 } from "../utils/worktree.js";
+export { waitForDeferredWorktreePreparation as waitForDeferredPaseoWorktree } from "../utils/worktree.js";
 import { getCurrentBranch, localBranchExists, renameCurrentBranch } from "../utils/checkout-git.js";
 import {
   markPaseoWorktreeFirstAgentBranchAutoNameAttempted,
@@ -74,27 +71,6 @@ export interface CreatePaseoWorktreeDeps extends CreateWorktreeCoreDeps {
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "createWorkspaceForWorktree">;
 }
 
-const deferredPaseoWorktreePreparations = new Map<string, Promise<void>>();
-const DEFERRED_FAILED_PREPARATION_RETENTION_MS = 60_000;
-
-/**
- * Waits for a `worktree.checkout: "deferred"` Paseo worktree to finish background
- * materialization, its `worktree.create.after` hook, subdirectory verification, and
- * `paseo.json` seeding. Falls back to `waitForDeferredWorktreePreparation` for worktrees
- * created outside `createPaseoWorktree`.
- */
-export async function waitForDeferredPaseoWorktree(
-  worktreePath: string,
-  timeoutMs = 15 * 60_000,
-): Promise<void> {
-  const pending = findPendingDeferredWorktree(deferredPaseoWorktreePreparations, worktreePath);
-  if (!pending) {
-    await waitForDeferredWorktreePreparation(worktreePath, timeoutMs);
-    return;
-  }
-  await withDeferredCheckoutTimeout(pending, timeoutMs);
-}
-
 export async function createPaseoWorktree(
   input: CreatePaseoWorktreeInput,
   deps: CreatePaseoWorktreeDeps,
@@ -107,14 +83,22 @@ async function createPaseoWorktreeWithPriority(
   deps: CreatePaseoWorktreeDeps,
 ): Promise<CreatePaseoWorktreeResult> {
   const workspaceCwdPlan = await planWorkspaceCwdForWorktree(input.cwd, deps.workspaceGitService);
-  const createdWorktree = await createWorktreeCore(input, deps);
+  // Checkout can start immediately. Finalization still waits for workspace registration.
+  let finishDeferredWorktree!: (finalize: () => Promise<void>) => void;
+  let failDeferredWorktree!: (error: unknown) => void;
+  const deferredFinalizer = new Promise<() => Promise<void>>((resolveFinalizer, reject) => {
+    finishDeferredWorktree = resolveFinalizer;
+    failDeferredWorktree = reject;
+  });
+  void deferredFinalizer.catch(() => undefined);
+  const createdWorktree = await createWorktreeCore(input, {
+    ...deps,
+    finalizeDeferredWorktree: async () => (await deferredFinalizer)(),
+  }).catch((error) => {
+    failDeferredWorktree(error);
+    throw error;
+  });
   const isDeferredPreparation = createdWorktree.worktree.preparation === "pending";
-  // Capture the underlying deferred checkout promise immediately so fast settlement or
-  // failure does not drop out of `utils/worktree`'s tracking map before provisioning completes.
-  const deferredCheckoutPromise = isDeferredPreparation
-    ? waitForDeferredWorktreePreparation(createdWorktree.worktree.worktreePath)
-    : null;
-  deferredCheckoutPromise?.catch(() => undefined);
 
   try {
     await maybeMarkFirstAgentBranchAutoNameEligible({ createdWorktree, input });
@@ -169,31 +153,7 @@ async function createPaseoWorktreeWithPriority(
 
     deps.github.invalidate({ cwd: createdWorktree.worktree.worktreePath });
 
-    if (isDeferredPreparation && deferredCheckoutPromise) {
-      const worktreeKey = normalizeDeferredWorktreeKey(createdWorktree.worktree.worktreePath);
-      const preparationTask = (async () => {
-        await deferredCheckoutPromise;
-        await finalizeWorktreeDirectory();
-      })();
-      deferredPaseoWorktreePreparations.set(worktreeKey, preparationTask);
-      void (async () => {
-        try {
-          await preparationTask;
-          if (deferredPaseoWorktreePreparations.get(worktreeKey) === preparationTask) {
-            deferredPaseoWorktreePreparations.delete(worktreeKey);
-          }
-        } catch {
-          // Retain rejected preparations briefly so background setup queued on
-          // setTimeout(..., 0) or manual setup retries still surface the failure.
-          const timer = setTimeout(() => {
-            if (deferredPaseoWorktreePreparations.get(worktreeKey) === preparationTask) {
-              deferredPaseoWorktreePreparations.delete(worktreeKey);
-            }
-          }, DEFERRED_FAILED_PREPARATION_RETENTION_MS);
-          timer.unref();
-        }
-      })();
-    }
+    finishDeferredWorktree(finalizeWorktreeDirectory);
 
     return {
       worktree: createdWorktree.worktree,
@@ -203,6 +163,7 @@ async function createPaseoWorktreeWithPriority(
       created: createdWorktree.created,
     };
   } catch (error) {
+    failDeferredWorktree(error);
     if (!createdWorktree.created) {
       throw error;
     }

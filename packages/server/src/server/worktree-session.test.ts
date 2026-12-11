@@ -25,9 +25,14 @@ import {
 } from "./worktree-session.js";
 import {
   createWorktree as createWorktreePrimitive,
+  waitForDeferredWorktreePreparation,
   type CreateWorktreeOptions,
   type WorktreeConfig,
 } from "../utils/worktree.js";
+import {
+  readPaseoWorktreeMetadata,
+  setDeferredWorktreePreparation,
+} from "../utils/worktree-metadata.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
@@ -49,6 +54,7 @@ import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { deletePaseoWorktree } from "../utils/worktree.js";
+import { deferred } from "./test-fixtures/reconciliation-registries.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
   WorkspaceAutomationBlockedError,
@@ -561,7 +567,7 @@ describe("create-agent worktree setup boundary", () => {
     }
   });
 
-  test("surfaces deferred missing-subproject error through workspace_setup_progress", async () => {
+  test("keeps a deferred missing-subproject failure across time and a daemon restart", async () => {
     const { tempDir, repoDir } = createGitRepo({
       paseoConfig: { worktree: { checkout: "deferred" } },
     });
@@ -628,7 +634,68 @@ describe("create-agent worktree setup boundary", () => {
           }),
         }),
       );
+      const root = created.worktree.worktreePath;
+      expect((await readPaseoWorktreeMetadata(root))?.deferredPreparation).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("Selected project directory is missing"),
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 61_000);
+      await expect(waitForDeferredWorktreePreparation(created.workspace.cwd)).rejects.toThrow(
+        "Selected project directory is missing",
+      );
+      vi.resetModules();
+      const restarted = await import("../utils/worktree.js");
+      await expect(
+        restarted.waitForDeferredWorktreePreparation(created.workspace.cwd),
+      ).rejects.toThrow("Selected project directory is missing");
+      await setDeferredWorktreePreparation(root, { status: "pending" });
+      await expect(
+        restarted.waitForDeferredWorktreePreparation(created.workspace.cwd),
+      ).rejects.toThrow("Worktree preparation was interrupted");
     } finally {
+      vi.useRealTimers();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a parent checkout does not wait for either of two pending nested worktrees", async () => {
+    const { tempDir, repoDir } = createGitRepo({
+      paseoConfig: { worktree: { checkout: "deferred" } },
+    });
+    const finishFirst = deferred();
+    const finishSecond = deferred();
+    const roots: string[] = [];
+    const createNested = async (name: string, gate: Promise<void>) => {
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreePath: path.join(repoDir, "worktrees", name),
+        worktreeSlug: name,
+        source: { kind: "branch-off", branchName: name, baseBranch: "main" },
+        finalizeDeferredWorktree: () => gate,
+      });
+      roots.push(result.worktreePath);
+      return result.worktreePath;
+    };
+    try {
+      const first = await createNested("first-child", finishFirst.promise);
+      const second = await createNested("second-child", finishSecond.promise);
+      await expect(waitForDeferredWorktreePreparation(repoDir, 50)).resolves.toBeUndefined();
+      await expect(
+        waitForDeferredWorktreePreparation(path.join(second, "subdir"), 10),
+      ).rejects.toThrow("Timed out");
+      finishSecond.resolve();
+      await waitForDeferredWorktreePreparation(second);
+      expect((await readPaseoWorktreeMetadata(second))?.deferredPreparation).toEqual({
+        status: "ready",
+      });
+      expect((await readPaseoWorktreeMetadata(first))?.deferredPreparation).toEqual({
+        status: "pending",
+      });
+    } finally {
+      finishFirst.resolve();
+      finishSecond.resolve();
+      await Promise.allSettled(roots.map((root) => waitForDeferredWorktreePreparation(root)));
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

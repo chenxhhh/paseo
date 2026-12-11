@@ -131,10 +131,7 @@ import {
   WorkspaceDirectory,
 } from "../../workspace-directory.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
-import {
-  resolveInheritedProjectIdForWorktreeCreate as lookupInheritedProjectIdForWorktreeCreate,
-  resolveWorktreeSourceCwd,
-} from "../../workspace-source.js";
+import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import {
   type ArchiveCommandDependencies,
@@ -1157,21 +1154,6 @@ function createToolCatalog(
     throw new PaseoToolInputError("workspaceId is required outside an agent-scoped session");
   }
 
-  async function resolveInheritedProjectIdForWorktreeCreate(
-    resolvedSourceCwd: string,
-  ): Promise<string | undefined> {
-    if (!callerAgentId) {
-      return undefined;
-    }
-    const callerAgent = agentManager.getAgent(callerAgentId);
-    return lookupInheritedProjectIdForWorktreeCreate({
-      callerWorkspaceId: callerAgent?.workspaceId,
-      resolvedSourceCwd,
-      workspaceRegistry: options.workspaceRegistry,
-      projectRegistry: options.projectRegistry,
-    });
-  }
-
   const buildCallerAgentScheduleConfigExtras = (
     callerAgent: NonNullable<ReturnType<typeof resolveCallerAgent>>,
     resolvedProvider: string,
@@ -1771,8 +1753,6 @@ function createToolCatalog(
           prNumber,
           forge,
         });
-        const inheritedProjectId = await resolveInheritedProjectIdForWorktreeCreate(cwd);
-        const effectiveProjectId = projectId ?? inheritedProjectId;
         const result = await createPaseoWorktreeCommand(
           {
             paseoHome: options.paseoHome,
@@ -1781,7 +1761,7 @@ function createToolCatalog(
           },
           {
             cwd,
-            ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+            ...(projectId ? { projectId } : {}),
             ...(worktreeSlug ? { worktreeSlug } : {}),
             ...worktreeTarget,
             ...(title ? { title } : {}),

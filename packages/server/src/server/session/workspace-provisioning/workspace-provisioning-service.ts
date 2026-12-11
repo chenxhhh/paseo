@@ -23,7 +23,40 @@ import { deriveProjectKey } from "../../project-key.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
-import { worktreeSourceOverlapsCallerCwd } from "../../workspace-source.js";
+import { isSameOrDescendantPath } from "../../path-utils.js";
+
+export interface InheritedWorktreeProjectIdInput {
+  callerWorkspaceId: string | undefined;
+  resolvedSourceCwd: string;
+  workspaceRegistry: Pick<WorkspaceRegistry, "get"> | undefined;
+  projectRegistry?: Pick<ProjectRegistry, "get">;
+}
+
+/** A worktree can inherit the active caller workspace's project when their paths overlap. */
+export async function resolveInheritedProjectIdForWorktreeCreate(
+  input: InheritedWorktreeProjectIdInput,
+): Promise<string | undefined> {
+  if (!input.callerWorkspaceId || !input.workspaceRegistry) return undefined;
+  const workspace = await input.workspaceRegistry.get(input.callerWorkspaceId);
+  if (!workspace || workspace.archivedAt) return undefined;
+  if (!worktreeSourceOverlapsCallerCwd(input.resolvedSourceCwd, workspace.cwd)) return undefined;
+  if (input.projectRegistry) {
+    const project = await input.projectRegistry.get(workspace.projectId);
+    if (!project || project.archivedAt) return undefined;
+  }
+  return workspace.projectId;
+}
+
+export function worktreeSourceOverlapsCallerCwd(
+  resolvedSourceCwd: string,
+  callerWorkspaceCwd: string,
+): boolean {
+  return (
+    areEquivalentPaths(resolvedSourceCwd, callerWorkspaceCwd) ||
+    isSameOrDescendantPath(callerWorkspaceCwd, resolvedSourceCwd) ||
+    isSameOrDescendantPath(resolvedSourceCwd, callerWorkspaceCwd)
+  );
+}
 
 export interface ResolveOrCreateWorkspaceIdInput {
   createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
@@ -378,18 +411,14 @@ export function createWorkspaceProvisioningService(deps: {
       return refreshProjectKind(await requireActiveProject(input.projectId));
     }
 
-    if (input.callerWorkspaceId) {
-      const callerWorkspace = await workspaceRegistry.get(input.callerWorkspaceId);
-      if (
-        callerWorkspace &&
-        !callerWorkspace.archivedAt &&
-        worktreeSourceOverlapsCallerCwd(input.sourceCwd, callerWorkspace.cwd)
-      ) {
-        const callerProject = await projectRegistry.get(callerWorkspace.projectId);
-        if (callerProject && !callerProject.archivedAt) {
-          return refreshProjectKind(callerProject);
-        }
-      }
+    const callerProjectId = await resolveInheritedProjectIdForWorktreeCreate({
+      callerWorkspaceId: input.callerWorkspaceId,
+      resolvedSourceCwd: input.sourceCwd,
+      workspaceRegistry,
+    });
+    if (callerProjectId) {
+      const callerProject = await projectRegistry.get(callerProjectId);
+      if (callerProject && !callerProject.archivedAt) return refreshProjectKind(callerProject);
     }
 
     const workspaces = await workspaceRegistry.listActive();

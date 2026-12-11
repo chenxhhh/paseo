@@ -323,6 +323,7 @@ async function resolveMcpCreateAgent(
     workspaceIntent,
   });
   if (createdWorktree) input.onWorktreeCreated?.(createdWorktree);
+  await waitForDeferredPaseoWorktree(resolvedCwd);
   const intent = await resolveCreateAgentIntent({
     explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
     caller: parentAgent
@@ -592,9 +593,6 @@ async function resolveMcpCwd(params: {
     },
     createPaseoWorktree: dependencies.createPaseoWorktree,
   });
-  if (createdWorktree.worktree.preparation === "pending") {
-    await waitForDeferredPaseoWorktree(createdWorktree.worktree.worktreePath);
-  }
   return {
     resolvedCwd: createdWorktree.workspace.cwd,
     createdWorkspaceId: createdWorktree.workspace.workspaceId,

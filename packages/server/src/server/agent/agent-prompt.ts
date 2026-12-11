@@ -14,6 +14,7 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
+import { waitForDeferredPaseoWorktree } from "../paseo-worktree-service.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -566,11 +567,12 @@ export async function sendPreparedPromptToAgent(
   }
 
   try {
-    await ensureAgentLoaded(params.agentId, {
+    const agent = await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
+    await waitForDeferredPaseoWorktree(agent.cwd);
   } catch (error) {
     // A send that could not load the agent leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.

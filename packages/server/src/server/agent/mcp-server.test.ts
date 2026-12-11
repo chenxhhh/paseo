@@ -89,6 +89,9 @@ import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "../browser-tools/broker.js";
 import type { BrowserToolsResponsePayload } from "../browser-tools/errors.js";
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { createWorktree, waitForDeferredWorktreePreparation } from "../../utils/worktree.js";
+import * as paseoWorktreeService from "../paseo-worktree-service.js";
+import { deferred } from "../test-fixtures/reconciliation-registries.js";
 
 const REPO_CWD = resolvePath("/tmp/repo");
 const TARGET_CWD = resolvePath("/tmp/target");
@@ -1929,6 +1932,83 @@ describe("create_agent MCP tool", () => {
     );
   });
 
+  it("waits before creating an agent in an already registered pending worktree", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const tempDir = await mkdtemp(join(tmpdir(), "paseo-mcp-pending-worktree-"));
+    const repoDir = join(tempDir, "repo");
+    const finish = deferred();
+    let worktreePath: string | undefined;
+    try {
+      execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
+      await writeFile(
+        join(repoDir, "paseo.json"),
+        JSON.stringify({ worktree: { checkout: "deferred" } }),
+      );
+      execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.email=test@example.com",
+          "-c",
+          "user.name=Test",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-m",
+          "Initial commit",
+        ],
+        {
+          cwd: repoDir,
+          stdio: "pipe",
+        },
+      );
+      ({ worktreePath } = await createWorktree({
+        cwd: repoDir,
+        worktreePath: join(tempDir, "worktree"),
+        worktreeSlug: "pending",
+        source: { kind: "branch-off", branchName: "pending", baseBranch: "main" },
+        finalizeDeferredWorktree: () => finish.promise,
+      }));
+      const workspaceId = "wks_pending";
+      spies.agentManager.createAgent.mockResolvedValue({
+        id: "pending-workspace-agent",
+        cwd: worktreePath,
+        workspaceId,
+        lifecycle: "idle",
+        currentModeId: null,
+        availableModes: [],
+        config: { title: "Pending workspace" },
+      } as ManagedAgent);
+      const cwd = worktreePath;
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        listActiveWorkspaces: async () => [{ workspaceId, cwd, kind: "worktree" }],
+        logger,
+      });
+      const waitForPreparation = vi.spyOn(paseoWorktreeService, "waitForDeferredPaseoWorktree");
+      const request = registeredTool(server, "create_agent").handler({
+        ...detachedExistingWorkspace(workspaceId),
+        title: "Pending workspace",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      });
+      void request.catch(() => undefined);
+      await vi.waitFor(() => expect(waitForPreparation).toHaveBeenCalledWith(cwd));
+      expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+      finish.resolve();
+      expect((await request).structuredContent.workspaceId).toBe(workspaceId);
+      expect(spies.agentManager.createAgent).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.resolve();
+      if (worktreePath)
+        await waitForDeferredWorktreePreparation(worktreePath).catch(() => undefined);
+      await removeTempDir(tempDir);
+    }
+  });
+
   it("accepts provider features and passes them through createAgent", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.createAgent.mockResolvedValue({
@@ -2481,7 +2561,7 @@ describe("create_agent MCP tool", () => {
     ]);
   });
 
-  describe("inherits projectId for agent-scoped worktree creates", () => {
+  describe("passes worktree project context to provisioning", () => {
     const CALLER_PROJECT_ID = "prj_caller";
     const CALLER_WORKSPACE_ID = "ws-caller";
     const EXPLICIT_PROJECT_ID = "prj_explicit";
@@ -2582,7 +2662,7 @@ describe("create_agent MCP tool", () => {
       expect(receivedInputs[0]?.projectId).toBeUndefined();
     });
 
-    it("inherits the caller workspace project when create_workspace omits projectId", async () => {
+    it("passes the caller workspace when create_workspace omits projectId", async () => {
       const { receivedInputs, createPaseoWorktree } = stubWorktreeCreate();
       const { server } = await createScopedServer({
         callerAgentId: "caller-agent",
@@ -2597,10 +2677,11 @@ describe("create_agent MCP tool", () => {
         worktreeSlug: "inherited",
       });
 
-      expect(receivedInputs[0]?.projectId).toBe(CALLER_PROJECT_ID);
+      expect(receivedInputs[0]?.projectId).toBeUndefined();
+      expect(receivedInputs[0]?.callerWorkspaceId).toBe(CALLER_WORKSPACE_ID);
     });
 
-    it("does not inherit when the caller workspace is archived", async () => {
+    it("leaves the caller archive check to provisioning", async () => {
       const { receivedInputs, createPaseoWorktree } = stubWorktreeCreate();
       const { server } = await createScopedServer({
         callerAgentId: "caller-agent",
@@ -2616,6 +2697,7 @@ describe("create_agent MCP tool", () => {
       });
 
       expect(receivedInputs[0]?.projectId).toBeUndefined();
+      expect(receivedInputs[0]?.callerWorkspaceId).toBe(CALLER_WORKSPACE_ID);
     });
 
     it("does not inherit when the caller has no workspaceId", async () => {
@@ -2654,7 +2736,7 @@ describe("create_agent MCP tool", () => {
       expect(receivedInputs[0]?.projectId).toBe(EXPLICIT_PROJECT_ID);
     });
 
-    it("does not inherit when path sits outside the caller workspace", async () => {
+    it("passes the source path and caller workspace to provisioning for overlap checks", async () => {
       const { receivedInputs, createPaseoWorktree } = stubWorktreeCreate();
       const { server } = await createScopedServer({
         callerAgentId: "caller-agent",
@@ -2670,9 +2752,13 @@ describe("create_agent MCP tool", () => {
       });
 
       expect(receivedInputs[0]?.projectId).toBeUndefined();
+      expect(receivedInputs[0]).toMatchObject({
+        cwd: TARGET_CWD,
+        callerWorkspaceId: CALLER_WORKSPACE_ID,
+      });
     });
 
-    it("inherits the caller workspace project when create_workspace omits both path and projectId", async () => {
+    it("passes the caller's cwd and workspace when create_workspace omits both path and projectId", async () => {
       const { receivedInputs, createPaseoWorktree } = stubWorktreeCreate();
       const { server } = await createScopedServer({
         callerAgentId: "caller-agent",
@@ -2689,7 +2775,11 @@ describe("create_agent MCP tool", () => {
         baseBranch: "main",
       });
 
-      expect(receivedInputs[0]?.projectId).toBe(CALLER_PROJECT_ID);
+      expect(receivedInputs[0]?.projectId).toBeUndefined();
+      expect(receivedInputs[0]).toMatchObject({
+        cwd: REPO_CWD,
+        callerWorkspaceId: CALLER_WORKSPACE_ID,
+      });
     });
   });
 

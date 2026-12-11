@@ -3053,7 +3053,8 @@ export class Session {
       this.dispatchWorkspaceLabelMessage(msg) ??
       this.dispatchWorkspaceSetupMessage(msg) ??
       this.dispatchMetadataMessage(msg) ??
-      this.dispatchWorkspaceAndProjectMessage(msg)
+      this.dispatchWorkspaceAndProjectMessage(msg) ??
+      this.dispatchWorkspacePropertySetMessage(msg)
     );
   }
 
@@ -3818,20 +3819,25 @@ export class Session {
         return this.handleCreatePaseoWorktreeRequest(msg);
       // COMPAT(desktopEditorBridge): added in v0.1.88, remove after 2026-12-03 once old clients no longer call daemon editor RPCs.
       case "list_available_editors_request":
+        return this.handleLegacyListAvailableEditorsRequest(msg);
       case "open_in_editor_request":
+        return this.handleLegacyOpenInEditorRequest(msg);
       case "open_project_request":
-        return this.dispatchEditorBridgeMessage(msg);
+        return this.handleOpenProjectRequest(msg);
       case "project.add.request":
+        return this.handleProjectAddRequest(msg);
       case "project.create_directory.request":
-      case "project.github.clone.request":
-      case "project.remove.request":
-        return this.dispatchProjectLifecycleMessage(msg);
+        return this.handleProjectCreateDirectoryRequest(msg);
       case "workspace.github.search_repositories.request":
         return this.handleWorkspaceGithubSearchRepositoriesRequest(msg);
+      case "project.github.clone.request":
+        return this.handleProjectGithubCloneRequest(msg);
       case "archive_workspace_request":
         return this.handleArchiveWorkspaceRequest(msg);
+      case "project.remove.request":
+        return this.handleProjectRemoveRequest(msg);
       default:
-        return this.dispatchWorkspacePropertySetMessage(msg);
+        return undefined;
     }
   }
 
@@ -3851,38 +3857,6 @@ export class Session {
         return this.handleWorkspacePinSetRequest(msg.workspaceId, msg.pinned, msg.requestId);
       case "workspace.base_branch.set.request":
         return this.handleWorkspaceBaseBranchSetRequest(msg);
-      default:
-        return undefined;
-    }
-  }
-
-  // COMPAT(desktopEditorBridge): grouped dispatch for the legacy editor/open
-  // bridge RPCs; see the note on the parent switch cases.
-  private dispatchEditorBridgeMessage(msg: SessionInboundMessage): Promise<void> | undefined {
-    switch (msg.type) {
-      case "list_available_editors_request":
-        return this.handleLegacyListAvailableEditorsRequest(msg);
-      case "open_in_editor_request":
-        return this.handleLegacyOpenInEditorRequest(msg);
-      case "open_project_request":
-        return this.handleOpenProjectRequest(msg);
-      default:
-        return undefined;
-    }
-  }
-
-  // The project add/create/clone/remove family shares a dispatch group so the
-  // parent switch stays under the complexity budget.
-  private dispatchProjectLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
-    switch (msg.type) {
-      case "project.add.request":
-        return this.handleProjectAddRequest(msg);
-      case "project.create_directory.request":
-        return this.handleProjectCreateDirectoryRequest(msg);
-      case "project.github.clone.request":
-        return this.handleProjectGithubCloneRequest(msg);
-      case "project.remove.request":
-        return this.handleProjectRemoveRequest(msg);
       default:
         return undefined;
     }
@@ -4955,8 +4929,6 @@ export class Session {
         emitResponse(false, "Workspace not found");
         return;
       }
-      emitResponse(true, null);
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { ...logContext, err: error },
@@ -4972,7 +4944,15 @@ export class Session {
         },
       });
       emitResponse(false, getErrorMessageOr(error, "Failed to set workspace status"));
+      return;
     }
+    emitResponse(true, null);
+    await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]).catch((error) => {
+      this.sessionLogger.warn(
+        { ...logContext, err: error },
+        "Failed to publish workspace status update",
+      );
+    });
   }
 
   private async handleWorkspaceArchiveListRequest(
@@ -5067,10 +5047,6 @@ export class Session {
 
     const promptText = options?.spokenInput ? wrapSpokenInput(text) : text;
     const prompt = buildAgentPrompt(promptText, images, attachments);
-    const targetAgent = this.agentManager.getAgent(agentId);
-    if (targetAgent) {
-      await waitForDeferredPaseoWorktree(targetAgent.cwd);
-    }
 
     try {
       await sendPromptToAgent({
