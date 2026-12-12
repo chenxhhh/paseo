@@ -1108,7 +1108,7 @@ interface InFlightCacheEntry {
 
 interface GitHubPollTarget extends CurrentPullRequestLookup {
   retainCount: number;
-  /** Absolute due time on the shared poll grid; null while a poll is in flight. */
+  /** Absolute due time on the shared poll grid, null while in flight or waiting for gh. */
   nextDueAt: number | null;
   /**
    * When the in-flight poll cycle became due. The next cycle is anchored here
@@ -1779,7 +1779,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         for (const [url, watch] of authenticating) {
           if (!watch || watchedRequests.get(url) !== watch) continue;
           watch.callbacks.error(error);
-          watch.nextDueAt = alignGitHubPollTime(deps.now() + watchPollMs);
+          watch.nextDueAt = nextWatchDueAt(error);
         }
         armGitHubPollTimer();
         urls = [];
@@ -1845,6 +1845,17 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       });
   }
 
+  function nextWatchDueAt(result: unknown): number {
+    // A new observation retries immediately. The batch reader wraps failures per URL.
+    if (
+      result instanceof GitHubCliMissingError ||
+      (result instanceof Error && result.cause instanceof GitHubCliMissingError)
+    ) {
+      return Infinity;
+    }
+    return alignGitHubPollTime(deps.now() + watchPollMs);
+  }
+
   async function runWatchedChangeRequests(
     host: string,
     urls: string[],
@@ -1906,17 +1917,17 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           const result = results.get(url)!;
           if (result instanceof Error) watch.callbacks.error(result);
           else await watch.callbacks.snapshot(result);
+          watch.nextDueAt = nextWatchDueAt(result);
         }),
       );
     } catch (error) {
       if (error instanceof GitHubAuthenticationError) authenticatedWatchHosts.delete(host);
       for (const [url, watch] of watching) {
+        watch.nextDueAt = nextWatchDueAt(error);
         if (isObserved(url)) watch.callbacks.error(error);
       }
     } finally {
       for (const complete of checks.values()) complete();
-      for (const watch of watching.values())
-        watch.nextDueAt = alignGitHubPollTime(deps.now() + watchPollMs);
       armGitHubPollTimer();
     }
   }
@@ -2455,10 +2466,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (target.retainCount <= 0) {
       return;
     }
-    target.consecutiveErrors += 1;
     for (const callback of target.errorCallbacks) {
       callback(error);
     }
+    if (error instanceof GitHubCliMissingError) {
+      // Keep the subscription. A successful explicit refresh schedules the next poll.
+      target.nextDueAt = null;
+      target.pollCycleStartedAt = null;
+      return;
+    }
+    target.consecutiveErrors += 1;
     scheduleGitHubPoll(target);
   }
 
@@ -3111,7 +3128,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
       if (isNewlyRetained) {
         scheduleImmediateGitHubPoll(target);
-      } else {
+      } else if (target.nextDueAt !== null) {
         scheduleGitHubPoll(target);
       }
 
