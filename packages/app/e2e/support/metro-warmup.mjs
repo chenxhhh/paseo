@@ -16,8 +16,13 @@ async function fetchWarm(url) {
   return response.text();
 }
 
-/** @param {URL} baseUrl */
-export async function warmMetro(baseUrl) {
+/**
+ * @param {URL | number} target
+ * @param {{ includeLazyChunks?: boolean }} [options]
+ */
+export async function warmMetro(target, options = {}) {
+  const { includeLazyChunks = true } = options;
+  const baseUrl = typeof target === "number" ? new URL(`http://127.0.0.1:${target}`) : target;
   const documentResponse = await fetch(baseUrl, {
     signal: AbortSignal.timeout(COLD_BUNDLE_TIMEOUT_MS),
   });
@@ -35,6 +40,7 @@ export async function warmMetro(baseUrl) {
     const scriptUrl = new URL(source, baseUrl);
     if (scriptUrl.origin !== baseUrl.origin) continue;
     const bundle = await fetchWarm(scriptUrl);
+    if (!includeLazyChunks) continue;
     const chunkPaths = new Set([...bundle.matchAll(LAZY_CHUNK_URL)].map((match) => match[1]));
     for (const chunkPath of chunkPaths) {
       await fetchWarm(new URL(chunkPath, baseUrl));

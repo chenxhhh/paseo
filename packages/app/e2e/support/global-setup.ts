@@ -1,5 +1,7 @@
 import { warmMetro } from "./metro-warmup.mjs";
 export { warmMetro } from "./metro-warmup.mjs";
+import { startStaticWebServer } from "./static-web-server";
+export { startStaticWebServer } from "./static-web-server";
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { existsSync } from "node:fs";
@@ -133,22 +135,24 @@ async function loadHarnessEnvironment(repoRoot: string): Promise<void> {
   if (existsSync(envTestPath)) dotenv.config({ path: envTestPath });
 }
 
-export default async function globalSetup() {
-  if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
-    if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
-      throw new Error("PASEO_REPLICA_CACHE_MEASUREMENT_URL must be set for live measurement");
-    }
-    return;
-  }
-  const repoRoot = path.resolve(__dirname, "../../../..");
-  await loadHarnessEnvironment(repoRoot);
+export interface MetroServerHandle {
+  port: number;
+  baseUrl: URL;
+  close(): Promise<void>;
+}
 
+export async function startMetroServer(options?: {
+  warm?: boolean;
+  includeLazyChunks?: boolean;
+  baseUrl?: string;
+}): Promise<MetroServerHandle> {
+  const { warm = true, includeLazyChunks = true, baseUrl: reuseBaseUrl } = options ?? {};
   // With E2E_BASE_URL pointing at an already-running dev Metro (e.g. the
   // `npm run dev` server on 8081), reuse it instead of bundling a second copy
   // from a cold cache alongside the dev server.
-  const reuseBaseUrl = process.env.E2E_BASE_URL;
   const localPort = reuseBaseUrl ? null : await getAvailableE2EPort();
   const baseUrl = new URL(reuseBaseUrl || `http://localhost:${localPort}`);
+  const port = Number(baseUrl.port || (baseUrl.protocol === "https:" ? "443" : "80"));
   const metroOutput = createLineBuffer();
   let metroProcess: ChildProcess | null = null;
 
@@ -164,17 +168,52 @@ export default async function globalSetup() {
       childProcess: metroProcess,
       getRecentOutput: metroOutput.dump,
     });
-    await warmMetro(baseUrl);
-    process.env.E2E_BASE_URL = baseUrl.href;
-    process.env.E2E_METRO_PORT = baseUrl.port || (baseUrl.protocol === "https:" ? "443" : "80");
-    console.log(`[e2e] Metro warmed at ${baseUrl.href}`);
-
-    return async () => {
-      await killProcessTree(metroProcess);
-      console.log("[e2e] Metro stopped");
+    if (warm) {
+      await warmMetro(baseUrl, { includeLazyChunks });
+    }
+    return {
+      port,
+      baseUrl,
+      close: async () => {
+        await killProcessTree(metroProcess);
+      },
     };
   } catch (error) {
     await killProcessTree(metroProcess);
     throw error;
   }
+}
+
+export default async function globalSetup() {
+  if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
+    if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
+      throw new Error("PASEO_REPLICA_CACHE_MEASUREMENT_URL must be set for live measurement");
+    }
+    return;
+  }
+  const repoRoot = path.resolve(__dirname, "../../../..");
+  await loadHarnessEnvironment(repoRoot);
+
+  const staticWebDir = process.env.E2E_WEB_DIST_DIR?.trim();
+  if (staticWebDir) {
+    const resolvedDir = path.resolve(repoRoot, staticWebDir);
+    const server = await startStaticWebServer(resolvedDir);
+    process.env.E2E_BASE_URL = `http://localhost:${server.port}/`;
+    process.env.E2E_METRO_PORT = String(server.port);
+    console.log(`[e2e] Static web export ready on port ${server.port} (${resolvedDir})`);
+    return async () => {
+      await server.close();
+      console.log("[e2e] Static web server stopped");
+    };
+  }
+
+  const metro = await startMetroServer({ warm: true, baseUrl: process.env.E2E_BASE_URL });
+  process.env.E2E_BASE_URL = metro.baseUrl.href;
+  process.env.E2E_METRO_PORT = String(metro.port);
+  console.log(`[e2e] Metro warmed at ${metro.baseUrl.href}`);
+
+  return async () => {
+    await metro.close();
+    console.log("[e2e] Metro stopped");
+  };
 }
