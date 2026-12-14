@@ -10,13 +10,9 @@ test.beforeAll(async () => {
   // Cold Metro compilation must not consume the recovery interaction's timeout.
   test.setTimeout(180_000);
   devMetro = await acquireDevMetroPort({ warm: false });
-  const base =
-    !process.env.E2E_WEB_DIST_DIR?.trim() && process.env.E2E_BASE_URL
-      ? process.env.E2E_BASE_URL
-      : `${devMetro.origin}/`;
   const bundle = new URL(
     "packages/app/e2e/support/recovery-app.bundle?platform=web&dev=true&minify=false&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=src%2Fapp",
-    base,
+    devMetro.baseUrl,
   ).href;
   const compiled = await fetch(bundle, { signal: AbortSignal.timeout(120_000) });
   if (!compiled.ok) throw new Error(`Recovery fixture compilation failed: HTTP ${compiled.status}`);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
+import { acquireDevMetroPort } from "../e2e/support/fixtures";
 import globalSetup, {
   startStaticWebServer,
   waitForMetro,
@@ -113,6 +114,7 @@ test("Metro warmup can skip lazy chunks when only the entry bundle is needed", a
 
 test("Metro setup preserves a remote HTTPS URL and its default port", async () => {
   const baseUrl = "https://metro.example.test/dev/";
+  vi.stubEnv("E2E_WEB_DIST_DIR", undefined);
   vi.stubEnv("E2E_BASE_URL", baseUrl);
   vi.stubEnv("E2E_METRO_PORT", undefined);
   const requests: string[] = [];
@@ -133,6 +135,21 @@ test("Metro setup preserves a remote HTTPS URL and its default port", async () =
   expect(requests).toEqual([`${baseUrl}status`, baseUrl, `${baseUrl}index.bundle?platform=web`]);
   expect(process.env.E2E_BASE_URL).toBe(baseUrl);
   expect(process.env.E2E_METRO_PORT).toBe("443");
+});
+
+test.each([
+  ["https://metro.example.test/dev/", "443", "https://metro.example.test/dev/index.bundle"],
+  [undefined, "8081", "http://localhost:8081/index.bundle"],
+])("live Metro lease resolves bundles using %s and port %s", async (url, port, expected) => {
+  vi.stubEnv("E2E_WEB_DIST_DIR", undefined);
+  vi.stubEnv("E2E_BASE_URL", url);
+  vi.stubEnv("E2E_METRO_PORT", port);
+  const metro = await acquireDevMetroPort({ warm: false });
+  try {
+    expect(new URL("index.bundle", metro.baseUrl).href).toBe(expected);
+  } finally {
+    await metro.release();
+  }
 });
 
 test("static web server serves assets, falls back SPA routes to index.html, and rejects missing static chunks", async () => {

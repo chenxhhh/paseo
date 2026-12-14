@@ -13,6 +13,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
+import { getE2EBaseUrl } from "./daemon-port";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -159,9 +160,7 @@ export async function startIsolatedHostDaemon(
 ): Promise<IsolatedHostDaemon> {
   let port = await getAvailableHostDaemonPort();
 
-  const metroUrl = process.env.E2E_BASE_URL;
-  if (!metroUrl) throw new Error("E2E_BASE_URL is required to start an isolated host daemon");
-  const metroOrigin = new URL(metroUrl).origin;
+  const metroOrigin = getE2EBaseUrl().origin;
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
