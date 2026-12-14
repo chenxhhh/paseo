@@ -755,6 +755,14 @@ describe("parseClaudeCodeVersion", () => {
   it("prefers the Claude Code version over a wrapper banner", () => {
     expect(parseClaudeCodeVersion("wrapper 1.0.0\n2.1.219 (Claude Code)")).toEqual([2, 1, 219]);
   });
+
+  it("parses @anthropic-ai/claude-code after a wrapper banner", () => {
+    expect(
+      parseClaudeCodeVersion(
+        "@tencent/tclaude 0.1.12\n  commit: 96bd45e8be\n  built:  2026-11-26T14:38:13Z\n@anthropic-ai/claude-code 2.1.337",
+      ),
+    ).toEqual([2, 1, 337]);
+  });
 });
 
 describe("findClaudeModel", () => {

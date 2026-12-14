@@ -614,6 +614,24 @@ describe("ClaudeAgentClient binary resolution", () => {
     }
   });
 
+  test("resolves the bundled Claude Code version from a wrapper banner like tclaude", async () => {
+    const wrapperDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-version-"));
+    const wrapperPath = path.join(wrapperDir, "wrapper");
+    await fs.writeFile(
+      wrapperPath,
+      'console.log("@tencent/tclaude 0.1.12\\n  commit: 96bd45e8be\\n@anthropic-ai/claude-code 2.1.337");\n',
+    );
+    try {
+      await expect(
+        resolveClaudeCodeVersion({
+          command: { mode: "replace", argv: [process.execPath, wrapperPath] },
+        }),
+      ).resolves.toBe("2.1.337");
+    } finally {
+      await fs.rm(wrapperDir, { recursive: true, force: true });
+    }
+  });
+
   test("loads user, project, and local Claude settings", async () => {
     const queryReturn = vi.fn();
     queryReturn.mockResolvedValue(undefined);

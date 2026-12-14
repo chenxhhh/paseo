@@ -1522,6 +1522,30 @@ describe("Codex app-server provider", () => {
     await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
   });
 
+  test.each([
+    ["0.114.0", "auto"],
+    ["0.175.0", "auto-review"],
+  ])(
+    "reads @openai/codex %s after a tcodex wrapper header to select the default mode",
+    async (version, mode) => {
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        command: {
+          mode: "replace",
+          argv: [
+            process.execPath,
+            "-e",
+            "if (process.argv[1] === '--version') console.log(process.env.WRAPPED_CODEX_VERSION)",
+            "--",
+          ],
+        },
+        env: {
+          WRAPPED_CODEX_VERSION: `@tencent/tcodex 0.1.7\n  commit: d7d93e1\n@openai/codex ${version}`,
+        },
+      });
+      await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
+    },
+  );
+
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
     const session = createSession({}, { autoReviewEnabled: true });
 

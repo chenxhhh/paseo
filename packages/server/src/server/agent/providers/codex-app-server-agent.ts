@@ -152,7 +152,7 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "./release-check.js";
-import { runUpdateCommand, updatedForNewAgents } from "./update-command.js";
+import { resolveCliUpdateSteps, runUpdateCommands, updatedForNewAgents } from "./update-command.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import {
   MODE_APPLIES_NEXT_TURN_NOTICE,
@@ -248,8 +248,18 @@ const CODEX_AUTO_REVIEW_MIN_VERSION: readonly [number, number, number] = [0, 115
 // has to fork before the target turn instead.
 const CODEX_THREAD_ROLLBACK_REMOVED_VERSION: readonly [number, number, number] = [0, 156, 0];
 
+// Wrapper CLIs such as `@tencent/tcodex` print their own version first and the bundled
+// `@openai/codex <version>` (or `codex-cli <version>`) on a later line. Match explicit
+// Codex version lines first so capability gates and update checks read Codex's version
+// instead of the wrapper's version.
+const CODEX_EXPLICIT_VERSION_PATTERN =
+  /^[ \t]*(?:codex-cli|@openai\/codex)[ \t]+v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?/im;
+const CODEX_WRAPPED_PACKAGE_PATTERN = /^[ \t]*@openai\/codex\b/im;
+
 function parseCodexVersion(versionOutput: string): [number, number, number] | null {
-  const match = versionOutput.match(/(\d+)\.(\d+)\.(\d+)/);
+  const match =
+    versionOutput.match(CODEX_EXPLICIT_VERSION_PATTERN) ??
+    versionOutput.match(/(\d+)\.(\d+)\.(\d+)/);
   if (!match) return null;
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
@@ -8707,10 +8717,39 @@ function readCodexMcpToolApproval(server: string, meta: unknown): McpToolIdentit
 
 const CODEX_INSTALL_URL = "https://developers.openai.com/codex/cli";
 
-/** `codex --version` prints `codex-cli <version>`; report the version part. */
+/**
+ * `codex --version` prints `codex-cli <version>`; wrapper CLIs such as `tcodex` print their own
+ * header first and `@openai/codex <version>` on a later line. Lead with Codex's version so
+ * upstream release comparison checks the wrapped Codex version while keeping the wrapper visible.
+ */
 function readCodexVersionLabel(output: string): string | undefined {
-  const line = output.split("\n")[0]?.trim() ?? "";
-  return line.replace(/^codex-cli\s+/i, "") || undefined;
+  const firstLine =
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  if (!firstLine) return undefined;
+  const explicitMatch = output.match(CODEX_EXPLICIT_VERSION_PATTERN);
+  if (explicitMatch) {
+    const codexVersion = `${explicitMatch[1]}.${explicitMatch[2]}.${explicitMatch[3]}${explicitMatch[4] ?? ""}`;
+    if (/^[ \t]*(?:codex-cli|@openai\/codex)\b/i.test(firstLine)) {
+      return codexVersion;
+    }
+    return `${codexVersion} (${firstLine})`;
+  }
+  return firstLine.replace(/^codex-cli\s+/i, "") || undefined;
+}
+
+function isWrappedCodexVersionOutput(output: string): boolean {
+  const firstLine =
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  if (!firstLine || /^[ \t]*(?:codex-cli|@openai\/codex)\b/i.test(firstLine)) {
+    return false;
+  }
+  return CODEX_EXPLICIT_VERSION_PATTERN.test(output) || CODEX_WRAPPED_PACKAGE_PATTERN.test(output);
 }
 
 type InstalledCodex =
@@ -8764,19 +8803,31 @@ export class CodexAppServerAgentClient implements AgentClient {
       return compareWithLatestRelease({ installed: installedVersion, latest });
     },
     // `codex update` picks the updater for the install method: npm, bun, pnpm, Homebrew or the
-    // standalone installer, and exits non-zero with a reason when it cannot tell.
+    // standalone installer, and exits non-zero with a reason when it cannot tell. Wrapper CLIs
+    // that advertise `update --codex` (such as `tcodex`) update the wrapper first and then the
+    // internal Codex package.
     update: async (context) => {
       const command = await this.resolveInstalledCommand();
       if (!command) return { status: "failed", message: "Codex is not installed" };
-      return runUpdateCommand(
+      const env = createProviderEnvSpec({ runtimeSettings: this.runtimeSettings });
+      const steps = await resolveCliUpdateSteps({
+        command: command.command,
+        args: command.args,
+        env,
+        wrappedFlag: "--codex",
+        isWrappedVersionOutput: isWrappedCodexVersionOutput,
+        signal: context.signal,
+      });
+      const result = await runUpdateCommands(
         {
-          command: command.command,
-          args: [...command.args, "update"],
-          env: createProviderEnvSpec({ runtimeSettings: this.runtimeSettings }),
+          steps,
           successMessage: updatedForNewAgents("Codex"),
         },
         context,
       );
+      this.goalsEnabledPromise = null;
+      this.autoReviewEnabledPromise = null;
+      return result;
     },
   };
   private goalsEnabledPromise: Promise<boolean> | null = null;

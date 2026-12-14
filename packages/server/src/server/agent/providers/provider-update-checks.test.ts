@@ -378,3 +378,222 @@ test("Copilot and OpenCode declare no update check", () => {
   expect(selfUpdatingClis[0]!.client(argv).installation.checkForUpdates).toBeUndefined();
   expect(selfUpdatingClis[1]!.client(argv).installation.checkForUpdates).toBeUndefined();
 });
+
+async function wrappedCliCommand(input: {
+  versionOutput: string;
+  updateHelpOutput: string;
+  wrapperUpdate?: { stdout?: string; stderr?: string; exitCode?: number; delayMs?: number };
+  packageUpdate?: { stdout?: string; stderr?: string; exitCode?: number };
+  packageFlag: string;
+}): Promise<{ argv: [string, string]; recordedInvocations: () => Promise<string[][]> }> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-wrapped-cli-"));
+  roots.push(root);
+  const script = path.join(root, "wrapper.mjs");
+  const record = path.join(root, "invocations.json");
+  await fs.writeFile(
+    script,
+    [
+      `import { existsSync, readFileSync, writeFileSync } from "node:fs";`,
+      `const args = process.argv.slice(2);`,
+      `const recordPath = ${JSON.stringify(record)};`,
+      `const seen = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, "utf8")) : [];`,
+      `seen.push(args);`,
+      `writeFileSync(recordPath, JSON.stringify(seen));`,
+      `if (args[0] === "--version") {`,
+      `  process.stdout.write(${JSON.stringify(input.versionOutput)});`,
+      `} else if (args[0] === "update" && args[1] === "--help") {`,
+      `  process.stdout.write(${JSON.stringify(input.updateHelpOutput)});`,
+      `} else if (args[0] === "update" && args[1] === ${JSON.stringify(input.packageFlag)}) {`,
+      `  process.stdout.write(${JSON.stringify(input.packageUpdate?.stdout ?? "")});`,
+      `  process.stderr.write(${JSON.stringify(input.packageUpdate?.stderr ?? "")});`,
+      `  process.exitCode = ${input.packageUpdate?.exitCode ?? 0};`,
+      `} else if (args[0] === "update") {`,
+      `  const finish = () => {`,
+      `    process.stdout.write(${JSON.stringify(input.wrapperUpdate?.stdout ?? "")});`,
+      `    process.stderr.write(${JSON.stringify(input.wrapperUpdate?.stderr ?? "")});`,
+      `    process.exitCode = ${input.wrapperUpdate?.exitCode ?? 0};`,
+      `  };`,
+      `  if (${input.wrapperUpdate?.delayMs ?? 0} > 0) {`,
+      `    process.stdout.write("starting-wrapper-update\\n");`,
+      `    setTimeout(finish, ${input.wrapperUpdate?.delayMs ?? 0});`,
+      `  } else {`,
+      `    finish();`,
+      `  }`,
+      `} else {`,
+      `  process.exitCode = 1;`,
+      `}`,
+    ].join("\n"),
+  );
+  return {
+    argv: [process.execPath, script],
+    recordedInvocations: async () => JSON.parse(await fs.readFile(record, "utf8")) as string[][],
+  };
+}
+
+const wrappedProviders = [
+  {
+    name: "Codex wrapper (tcodex)",
+    packageFlag: "--codex",
+    versionOutput:
+      "@tencent/tcodex 0.1.7\n  commit: d7d93e1\n  built:  2026-11-25T08:31:15Z\n@openai/codex 0.175.0\n",
+    expectedVersionLabel: "0.175.0 (@tencent/tcodex 0.1.7)",
+    olderVersion: "0.175.0",
+    newerVersion: "0.177.4",
+    helpWithFlag:
+      "Usage: tcodex update [options] [version]\n\nOptions:\n  --codex Update the internal Codex package\n  -h, --help Show this help\n",
+    helpWithoutFlag: "Usage: wrapper update\n\nOptions:\n  -h, --help Show this help\n",
+    client: providers[0]!.client,
+  },
+  {
+    name: "Claude wrapper (tclaude)",
+    packageFlag: "--claude",
+    versionOutput:
+      "@tencent/tclaude 0.1.12\n  commit: 96bd45e8be\n  built:  2026-11-26T14:38:13Z\n@anthropic-ai/claude-code 2.1.337\n",
+    expectedVersionLabel: "2.1.337 (@tencent/tclaude 0.1.12)",
+    olderVersion: "2.1.337",
+    newerVersion: "2.1.340",
+    helpWithFlag:
+      "Usage: tclaude update [options] [version]\n\nOptions:\n  --claude Update the internal Claude Code package\n  -h, --help Show this help\n",
+    helpWithoutFlag: "Usage: wrapper update\n\nOptions:\n  -h, --help Show this help\n",
+    client: providers[1]!.client,
+  },
+];
+
+describe.each(wrappedProviders)(
+  "$name",
+  ({
+    packageFlag,
+    versionOutput,
+    expectedVersionLabel,
+    olderVersion,
+    newerVersion,
+    helpWithFlag,
+    helpWithoutFlag,
+    client,
+  }) => {
+    test("inspects the bundled package version alongside the wrapper and checks updates against it", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithFlag,
+        packageFlag,
+      });
+      await expect(inspect(client(cli.argv, releases(newerVersion).lookup))).resolves.toEqual({
+        status: "installed",
+        version: expectedVersionLabel,
+      });
+      await expect(check(client(cli.argv, releases(newerVersion).lookup))).resolves.toEqual({
+        status: "available",
+        versions: [newerVersion],
+      });
+      await expect(check(client(cli.argv, releases(olderVersion).lookup))).resolves.toEqual({
+        status: "current",
+      });
+    });
+
+    test("updates the wrapper and then the internal package sequentially", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithFlag,
+        packageFlag,
+        wrapperUpdate: { stdout: "wrapper up to date\n", exitCode: 0 },
+        packageUpdate: { stdout: "internal package updated\n", exitCode: 0 },
+      });
+      const { result, output } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
+      expect(await cli.recordedInvocations()).toEqual([
+        ["--version"],
+        ["update", "--help"],
+        ["update"],
+        ["update", packageFlag],
+      ]);
+      expect(result).toEqual({ status: "succeeded", message: expect.stringContaining("updated") });
+      const combined = output.map((entry) => entry.text).join("");
+      expect(combined).toContain(`Running ${cli.argv.join(" ")} update\n`);
+      expect(combined).toContain("wrapper up to date\n");
+      expect(combined).toContain(`Running ${cli.argv.join(" ")} update ${packageFlag}\n`);
+      expect(combined).toContain("internal package updated\n");
+    });
+
+    test("still updates the internal package when wrapper update exits non-zero, and reports the failure", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithFlag,
+        packageFlag,
+        wrapperUpdate: { stderr: "wrapper update failed\n", exitCode: 1 },
+        packageUpdate: { stdout: "internal package updated\n", exitCode: 0 },
+      });
+      const { result, output } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
+      expect(await cli.recordedInvocations()).toEqual([
+        ["--version"],
+        ["update", "--help"],
+        ["update"],
+        ["update", packageFlag],
+      ]);
+      expect(result).toEqual({
+        status: "failed",
+        message: `${cli.argv.join(" ")} update exited with code 1`,
+      });
+      const combined = output.map((entry) => entry.text).join("");
+      expect(combined).toContain("wrapper update failed\n");
+      expect(combined).toContain("internal package updated\n");
+    });
+
+    test("fails when the internal package update step exits non-zero", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithFlag,
+        packageFlag,
+        wrapperUpdate: { stdout: "wrapper ok\n", exitCode: 0 },
+        packageUpdate: { stderr: "mirror unreachable\n", exitCode: 2 },
+      });
+      const { result, output } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
+      expect(result).toEqual({
+        status: "failed",
+        message: `${cli.argv.join(" ")} update ${packageFlag} exited with code 2`,
+      });
+      expect(output).toContainEqual({ type: "stderr", text: "mirror unreachable\n" });
+    });
+
+    test("runs only update when update --help does not advertise the internal package flag", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithoutFlag,
+        packageFlag,
+        wrapperUpdate: { stdout: "updated\n", exitCode: 0 },
+      });
+      const { result } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
+      expect(await cli.recordedInvocations()).toEqual([
+        ["--version"],
+        ["update", "--help"],
+        ["update"],
+      ]);
+      expect(result).toEqual({ status: "succeeded", message: expect.stringContaining("updated") });
+    });
+
+    test("does not run the second step when aborted during the first step", async () => {
+      const cli = await wrappedCliCommand({
+        versionOutput,
+        updateHelpOutput: helpWithFlag,
+        packageFlag,
+        wrapperUpdate: { stdout: "done\n", delayMs: 5_000, exitCode: 0 },
+        packageUpdate: { stdout: "should not run\n", exitCode: 0 },
+      });
+      const controller = new AbortController();
+      const output: ProviderUpdateReport[] = [];
+      const updatePromise = client(cli.argv, releases(newerVersion).lookup).installation?.update?.({
+        signal: controller.signal,
+        report: (event) => {
+          output.push(event);
+          if (event.type === "stdout" && event.text.includes("starting-wrapper-update")) {
+            controller.abort(new Error("cancelled"));
+          }
+        },
+      });
+      await expect(updatePromise).rejects.toThrow();
+      expect(await cli.recordedInvocations()).toEqual([
+        ["--version"],
+        ["update", "--help"],
+        ["update"],
+      ]);
+    });
+  },
+);

@@ -116,7 +116,11 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "../release-check.js";
-import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
+import {
+  resolveCliUpdateSteps,
+  runUpdateCommands,
+  updatedForNewAgents,
+} from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
 import {
   isProviderImageMarkdown,
@@ -1794,9 +1798,8 @@ export class ClaudeAgentClient implements AgentClient {
     inspect: async ({ signal }) => {
       const probe = await readClaudeCodeVersion(this.runtimeSettings, signal);
       if (probe.status === "not_installed") return probe;
-      return probe.version
-        ? { status: "installed", version: probe.version }
-        : { status: "installed" };
+      const version = probe.displayVersion ?? probe.version;
+      return version ? { status: "installed", version } : { status: "installed" };
     },
     checkForUpdates: async ({ installedVersion, signal }) => {
       if (!installedVersion)
@@ -1810,19 +1813,29 @@ export class ClaudeAgentClient implements AgentClient {
       return compareWithLatestRelease({ installed: installedVersion, latest });
     },
     // `claude update` updates native installs itself and package-manager installs through the
-    // package manager.
+    // package manager. Wrapper CLIs that advertise `update --claude` (such as `tclaude`) update
+    // the wrapper first and then the internal Claude Code package.
     update: async (context) => {
       const installed = await resolveInstalledClaude(this.runtimeSettings);
       if (!installed) return { status: "failed", message: "Claude Code is not installed" };
-      return runUpdateCommand(
+      const env = createProviderEnvSpec({ runtimeSettings: this.runtimeSettings });
+      const steps = await resolveCliUpdateSteps({
+        command: installed.executable,
+        args: installed.args,
+        env,
+        wrappedFlag: "--claude",
+        isWrappedVersionOutput: isWrappedClaudeVersionOutput,
+        signal: context.signal,
+      });
+      const result = await runUpdateCommands(
         {
-          command: installed.executable,
-          args: [...installed.args, "update"],
-          env: createProviderEnvSpec({ runtimeSettings: this.runtimeSettings }),
+          steps,
           successMessage: updatedForNewAgents("Claude Code"),
         },
         context,
       );
+      this.version = undefined;
+      return result;
     },
   };
 
@@ -2202,7 +2215,7 @@ const CLAUDE_UPDATE_URL = "https://code.claude.com/docs/en/setup#update-claude-c
 type ClaudeCodeVersionRead =
   | { status: "not_installed" }
   /** `version` is null when the configured command is a wrapper that does not report Claude Code's version. */
-  | { status: "installed"; version: string | null };
+  | { status: "installed"; version: string | null; displayVersion: string | null };
 
 const CLAUDE_UPDATE_CHANNELS = new Set(["latest", "stable", "rc"]);
 
@@ -2279,15 +2292,73 @@ async function readClaudeCodeVersion(
     timeout: 5_000,
     signal,
   });
-  return { status: "installed", version: parseReportedClaudeVersion(output) };
+  return {
+    status: "installed",
+    version: parseReportedClaudeVersion(output),
+    displayVersion: readClaudeVersionLabel(output),
+  };
+}
+
+const CLAUDE_CODE_CLI_VERSION_PATTERN =
+  /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]+\(Claude Code\)/i;
+const CLAUDE_CODE_PACKAGE_VERSION_PATTERN =
+  /^[ \t]*@anthropic-ai\/claude-code[ \t]+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/im;
+const CLAUDE_WRAPPED_PACKAGE_PATTERN = /^[ \t]*@anthropic-ai\/claude-code\b/im;
+
+function matchReportedClaudeVersion(output: string): string | null {
+  const match =
+    output.match(CLAUDE_CODE_CLI_VERSION_PATTERN) ??
+    output.match(CLAUDE_CODE_PACKAGE_VERSION_PATTERN);
+  return match?.[1] ?? null;
+}
+
+function readClaudeVersionLabel({
+  stdout,
+  stderr,
+}: {
+  stdout: string;
+  stderr: string;
+}): string | null {
+  const raw = stripAnsi(`${stdout}\n${stderr}`);
+  const claudeVersion = matchReportedClaudeVersion(raw);
+  if (!claudeVersion) return null;
+  const firstLine =
+    raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  if (
+    !firstLine ||
+    CLAUDE_CODE_CLI_VERSION_PATTERN.test(firstLine) ||
+    CLAUDE_WRAPPED_PACKAGE_PATTERN.test(firstLine)
+  ) {
+    return claudeVersion;
+  }
+  return `${claudeVersion} (${firstLine})`;
+}
+
+function isWrappedClaudeVersionOutput(output: string): boolean {
+  const firstLine =
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? "";
+  if (
+    !firstLine ||
+    CLAUDE_CODE_CLI_VERSION_PATTERN.test(firstLine) ||
+    CLAUDE_WRAPPED_PACKAGE_PATTERN.test(firstLine)
+  ) {
+    return false;
+  }
+  return matchReportedClaudeVersion(output) !== null || CLAUDE_WRAPPED_PACKAGE_PATTERN.test(output);
 }
 
 function parseReportedClaudeVersion({ stdout, stderr }: { stdout: string; stderr: string }) {
   // A wrapper command (the `command` provider setting) may print its own version here
   // instead of Claude Code's. Only trust output that identifies itself as Claude Code,
   // so a wrapper's version can't mis-gate models behind a minimumClaudeCodeVersion.
-  const rawVersionOutput = `${stdout}\n${stderr}`;
-  const version = /\d+\.\d+\.\d+\s+\(Claude Code\)/i.test(rawVersionOutput)
+  const rawVersionOutput = stripAnsi(`${stdout}\n${stderr}`);
+  const version = matchReportedClaudeVersion(rawVersionOutput)
     ? parseClaudeCodeVersion(rawVersionOutput)
     : null;
   return version ? version.join(".") : null;

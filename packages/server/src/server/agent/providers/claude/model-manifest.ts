@@ -359,6 +359,7 @@ function compareVersions(left: string, right: string): number {
 export function parseClaudeCodeVersion(value: string): [number, number, number] | null {
   const match =
     value.match(/\b(\d+)\.(\d+)\.(\d+)\s+\(Claude Code\)/i) ??
+    value.match(/^[ \t]*@anthropic-ai\/claude-code[ \t]+v?(\d+)\.(\d+)\.(\d+)\b/im) ??
     value.match(/\b(\d+)\.(\d+)\.(\d+)\b/);
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
