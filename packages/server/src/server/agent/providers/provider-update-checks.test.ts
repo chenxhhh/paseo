@@ -553,21 +553,27 @@ describe.each(wrappedProviders)(
       expect(output).toContainEqual({ type: "stderr", text: "mirror unreachable\n" });
     });
 
-    test("runs only update when update --help does not advertise the internal package flag", async () => {
-      const cli = await wrappedCliCommand({
-        versionOutput,
-        updateHelpOutput: helpWithoutFlag,
-        packageFlag,
-        wrapperUpdate: { stdout: "updated\n", exitCode: 0 },
-      });
-      const { result } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
-      expect(await cli.recordedInvocations()).toEqual([
-        ["--version"],
-        ["update", "--help"],
-        ["update"],
-      ]);
-      expect(result).toEqual({ status: "succeeded", message: expect.stringContaining("updated") });
-    });
+    test.each([helpWithoutFlag, `${packageFlag}-config <path>`, `--example=${packageFlag}`])(
+      "ignores help without a standalone package flag (%s)",
+      async (updateHelpOutput) => {
+        const cli = await wrappedCliCommand({
+          versionOutput,
+          updateHelpOutput,
+          packageFlag,
+          wrapperUpdate: { stdout: "updated\n", exitCode: 0 },
+        });
+        const { result } = await runUpdate(client(cli.argv, releases(newerVersion).lookup));
+        expect(await cli.recordedInvocations()).toEqual([
+          ["--version"],
+          ["update", "--help"],
+          ["update"],
+        ]);
+        expect(result).toEqual({
+          status: "succeeded",
+          message: expect.stringContaining("updated"),
+        });
+      },
+    );
 
     test("does not run the second step when aborted during the first step", async () => {
       const cli = await wrappedCliCommand({

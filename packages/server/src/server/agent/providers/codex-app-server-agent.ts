@@ -152,7 +152,7 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "./release-check.js";
-import { resolveCliUpdateSteps, runUpdateCommands, updatedForNewAgents } from "./update-command.js";
+import { runCliUpdate, updatedForNewAgents } from "./update-command.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import {
   MODE_APPLIES_NEXT_TURN_NOTICE,
@@ -8810,17 +8810,13 @@ export class CodexAppServerAgentClient implements AgentClient {
       const command = await this.resolveInstalledCommand();
       if (!command) return { status: "failed", message: "Codex is not installed" };
       const env = createProviderEnvSpec({ runtimeSettings: this.runtimeSettings });
-      const steps = await resolveCliUpdateSteps({
-        command: command.command,
-        args: command.args,
-        env,
-        wrappedFlag: "--codex",
-        isWrappedVersionOutput: isWrappedCodexVersionOutput,
-        signal: context.signal,
-      });
-      const result = await runUpdateCommands(
+      const result = await runCliUpdate(
         {
-          steps,
+          command: command.command,
+          args: command.args,
+          env,
+          wrappedFlag: "--codex",
+          isWrappedVersionOutput: isWrappedCodexVersionOutput,
           successMessage: updatedForNewAgents("Codex"),
         },
         context,

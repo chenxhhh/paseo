@@ -1,8 +1,8 @@
 import type { ScheduleRun } from "@getpaseo/protocol/schedule/types";
 import type { ScheduleRunsQueryResult } from "@/hooks/use-schedule-runs";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
+import { filterScheduleRuns, type ScheduleRunStatusFilter } from "./schedule-runs-view-model";
 
-/** Drill-down state machine for the run-history sheet. */
 export type ScheduleRunsSheetView = { kind: "list" } | { kind: "detail"; runId: string };
 
 export type ScheduleRunSheetBodyState =
@@ -10,41 +10,41 @@ export type ScheduleRunSheetBodyState =
   | { kind: "error"; error: Error }
   | { kind: "empty" }
   | { kind: "list"; runs: ScheduleRun[] }
-  | { kind: "detail"; run: ScheduleRun }
+  | {
+      kind: "detail";
+      run: ScheduleRun;
+      index: number;
+      total: number;
+      newer?: string;
+      older?: string;
+    }
   | { kind: "detail-missing" };
 
-/**
- * Mirror of the schedules-screen-state resolver: fold the query result and the
- * current drill-down view into a small render-ready union.
- *
- * `detail-missing` means the run being viewed disappeared from the list (deleted
- * or trimmed server-side); the sheet falls back to the list view instead of a
- * dead-end detail page.
- */
 export function resolveRunSheetBodyState(input: {
   result: ScheduleRunsQueryResult;
   view: ScheduleRunsSheetView;
+  filter?: ScheduleRunStatusFilter;
 }): ScheduleRunSheetBodyState {
-  const { result, view } = input;
+  const { result, view, filter = "all" } = input;
+  if (result.status === "error") return { kind: "error", error: result.error };
+  if (result.status !== "loaded") return { kind: "loading" };
 
-  if (view.kind === "detail" && result.status === "loaded") {
-    const run = result.runs.find((entry) => entry.id === view.runId);
-    if (run) {
-      return { kind: "detail", run };
-    }
-    return { kind: "detail-missing" };
+  // Only an empty history shows Run now. Empty filter results keep the filter controls.
+  const runs = filterScheduleRuns(result.runs, filter);
+  if (view.kind === "list") {
+    return result.runs.length ? { kind: "list", runs } : { kind: "empty" };
   }
-
-  if (result.status === "idle" || result.status === "connecting" || result.status === "loading") {
-    return { kind: "loading" };
-  }
-  if (result.status === "error") {
-    return { kind: "error", error: result.error };
-  }
-  if (result.runs.length === 0) {
-    return { kind: "empty" };
-  }
-  return { kind: "list", runs: result.runs };
+  const index = runs.findIndex((entry) => entry.id === view.runId);
+  const run = runs[index];
+  if (!run) return { kind: "detail-missing" };
+  return {
+    kind: "detail",
+    run,
+    index,
+    total: runs.length,
+    newer: runs[index - 1]?.id,
+    older: runs[index + 1]?.id,
+  };
 }
 
 export function navigateToScheduleRunAgent(input: {

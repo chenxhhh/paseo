@@ -1588,6 +1588,40 @@ describe("checkout approval state on open and unarchive", () => {
     expect(publishedIds).toEqual([record.workspaceId]);
   });
 
+  test("a projectless source requires an explicit project even with a parent caller", async () => {
+    const dirs = createCheckoutDirs("projectless-source");
+    const caller = await provisioning.createWorkspaceForDirectory(tmpDir);
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "standalone-source",
+        projectId: null,
+        cwd: dirs.sourceCwd,
+        kind: "directory",
+        displayName: "Standalone",
+        createdAt: ARCHIVED_AT,
+        updatedAt: ARCHIVED_AT,
+      }),
+    );
+    const input = {
+      sourceCwd: dirs.sourceCwd,
+      repoRoot: dirs.sourceCwd,
+      cwd: dirs.worktreePath,
+      worktreeRoot: dirs.worktreePath,
+      branch: "new-worktree",
+      baseBranch: "main",
+      title: null,
+      callerWorkspaceId: caller.workspaceId,
+    };
+    await expect(provisioning.createWorkspaceForWorktree(input)).rejects.toThrow(
+      "without an explicit projectId",
+    );
+    const explicit = await provisioning.createWorkspaceForWorktree({
+      ...input,
+      projectId: caller.projectId!,
+    });
+    expect(explicit.projectId).toBe(caller.projectId);
+  });
+
   test("createWorkspaceForWorktree inherits overlapping active caller projectId and falls back when caller project is archived", async () => {
     const dirs = createCheckoutDirs("caller-project-inherit");
     const wt1 = path.join(dirs.worktreePath, "wt-1");
@@ -1605,7 +1639,7 @@ describe("checkout approval state on open and unarchive", () => {
     const parent = createPersistedWorkspaceRecord({
       workspaceId: "ws-caller-parent",
       projectId: customProject.projectId,
-      cwd: dirs.sourceCwd,
+      cwd: tmpDir,
       kind: "local_checkout",
       displayName: "parent",
       createdAt: "2026-07-01T00:00:00.000Z",

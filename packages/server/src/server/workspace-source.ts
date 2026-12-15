@@ -1,12 +1,6 @@
 import { expandTilde } from "../utils/path.js";
 import type { ProjectRegistry } from "./workspace-registry.js";
 
-export {
-  resolveInheritedProjectIdForWorktreeCreate,
-  worktreeSourceOverlapsCallerCwd,
-  type InheritedWorktreeProjectIdInput,
-} from "./session/workspace-provisioning/workspace-provisioning-service.js";
-
 export interface WorktreeWorkspaceSource {
   cwd?: string;
   projectId?: string;

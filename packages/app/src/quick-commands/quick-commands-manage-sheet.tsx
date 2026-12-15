@@ -23,7 +23,7 @@ import {
   canAddQuickCommand,
   createQuickCommandId,
   quickCommandPromptPreview,
-  sliceByCodePoints,
+  normalizeQuickCommand,
   type QuickCommand,
   type QuickCommandScope,
 } from "./model";
@@ -42,20 +42,18 @@ interface QuickCommandsManageSheetProps {
   /** Project the composer belongs to; null means no project context. */
   projectId: string | null;
   projectName: string | null;
-  /** Commands visible in this composer (its project's plus the global ones). */
-  commands: readonly QuickCommand[];
-  /** All stored commands (including other/orphaned projects) when managing cap & cleanup. */
-  allCommands?: readonly QuickCommand[];
-  onUpsert: (command: QuickCommand) => void;
-  onRemove: (id: string) => void;
+  allCommands: readonly QuickCommand[];
+  onUpsert: (command: QuickCommand) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
 }
 
-interface EditorState {
-  mode: "new" | "edit";
-  id: string | null;
-  label: string;
-  prompt: string;
-  scope: QuickCommandScope;
+function newCommand(projectId: string | null): QuickCommand {
+  return {
+    id: createQuickCommandId(),
+    label: "",
+    prompt: "",
+    scope: projectId ? { type: "project", projectId } : { type: "global" },
+  };
 }
 
 export function QuickCommandsManageSheet({
@@ -64,138 +62,93 @@ export function QuickCommandsManageSheet({
   onClose,
   projectId,
   projectName,
-  commands,
-  allCommands = commands,
+  allCommands,
   onUpsert,
   onRemove,
 }: QuickCommandsManageSheetProps) {
   const { t } = useTranslation();
-  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [editor, setEditor] = useState<QuickCommand | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const wasVisible = useRef(false);
+  const saved = allCommands.find((command) => command.id === editor?.id);
 
-  // Seeded when the sheet opens, so closing from the editor can keep the draft
-  // while the sheet animates out without it reappearing on the next open.
+  const openEditor = useCallback((command: QuickCommand | null) => {
+    setError(null);
+    setEditor(command);
+  }, []);
+  const openNew = useCallback(() => openEditor(newCommand(projectId)), [openEditor, projectId]);
+  const closeEditor = useCallback(() => openEditor(null), [openEditor]);
+
+  // Keep the draft through the exit animation. Reset only on the next open.
   useEffect(() => {
     const opening = visible && !wasVisible.current;
     wasVisible.current = visible;
-    if (!opening) return;
-    setEditor(null);
-    setError(null);
-    if (initialMode === "new") {
-      setEditor({
-        mode: "new",
-        id: null,
-        label: "",
-        prompt: "",
-        scope: projectId ? { type: "project", projectId } : { type: "global" },
-      });
-    }
-  }, [initialMode, projectId, visible]);
-
-  const openNew = useCallback(() => {
-    setError(null);
-    setEditor({
-      mode: "new",
-      id: null,
-      label: "",
-      prompt: "",
-      scope: projectId ? { type: "project", projectId } : { type: "global" },
-    });
-  }, [projectId]);
-
-  const openEdit = useCallback((command: QuickCommand) => {
-    setError(null);
-    setEditor({
-      mode: "edit",
-      id: command.id,
-      label: command.label,
-      prompt: command.prompt,
-      scope: command.scope,
-    });
-  }, []);
-
-  const closeEditor = useCallback(() => {
-    setEditor(null);
-    setError(null);
-  }, []);
+    if (opening) openEditor(initialMode === "new" ? newCommand(projectId) : null);
+  }, [initialMode, projectId, visible, openEditor]);
 
   const changeLabel = useCallback((label: string) => {
-    setEditor((current) => (current === null ? current : { ...current, label }));
+    setEditor((current) => current && { ...current, label });
   }, []);
-
   const changePrompt = useCallback((prompt: string) => {
-    setEditor((current) => (current === null ? current : { ...current, prompt }));
+    setEditor((current) => current && { ...current, prompt });
   }, []);
-
   const changeScope = useCallback(
     (value: string) => {
-      setEditor((current) =>
-        current === null
-          ? current
-          : {
-              ...current,
-              scope:
-                value === "project" && projectId !== null
-                  ? { type: "project", projectId }
-                  : { type: "global" },
-            },
-      );
+      if (!projectId) return;
+      const scope: QuickCommandScope =
+        value === "project" ? { type: "project", projectId } : { type: "global" };
+      setEditor((current) => current && { ...current, scope });
     },
     [projectId],
   );
 
+  const persist = useCallback(
+    async (write: () => Promise<void>) => {
+      setPending(true);
+      try {
+        await write();
+        closeEditor();
+      } catch {
+        setError(t("common.errors.unableToSave"));
+      } finally {
+        setPending(false);
+      }
+    },
+    [closeEditor, t],
+  );
+
   const handleSave = useCallback(() => {
-    if (editor === null) return;
-    if (editor.mode === "new" && !canAddQuickCommand(allCommands)) {
+    if (!editor || pending) return;
+    if (!saved && !canAddQuickCommand(allCommands)) {
       setError(t("composer.quickCommands.limitReached", { max: MAX_QUICK_COMMANDS }));
       return;
     }
-    const label = sliceByCodePoints(editor.label.trim(), MAX_QUICK_COMMAND_LABEL_LENGTH);
-    const prompt = sliceByCodePoints(editor.prompt.trim(), MAX_QUICK_COMMAND_PROMPT_LENGTH);
-    if (label.length === 0) {
-      setError(t("composer.quickCommands.labelRequired"));
+    const command = normalizeQuickCommand(editor);
+    if (!command) {
+      setError(
+        editor.label.trim()
+          ? t("composer.quickCommands.promptRequired")
+          : t("composer.quickCommands.labelRequired"),
+      );
       return;
     }
-    if (prompt.length === 0) {
-      setError(t("composer.quickCommands.promptRequired"));
-      return;
-    }
-    const scope: QuickCommandScope =
-      editor.mode === "new" && editor.scope.type === "project" && projectId === null
-        ? { type: "global" }
-        : editor.scope;
-    onUpsert({
-      id: editor.mode === "edit" && editor.id !== null ? editor.id : createQuickCommandId(),
-      label,
-      prompt,
-      scope,
+    void persist(() => onUpsert(command));
+  }, [allCommands, editor, saved, pending, persist, onUpsert, t]);
+
+  const handleDelete = useCallback(async () => {
+    if (!saved || pending) return;
+    const confirmed = await confirmDialog({
+      title: t("composer.quickCommands.deleteTitle"),
+      message: t("composer.quickCommands.deleteMessage", { label: saved.label }),
+      confirmLabel: t("composer.quickCommands.delete"),
+      destructive: true,
     });
-    setEditor(null);
-    setError(null);
-  }, [allCommands, editor, onUpsert, projectId, t]);
+    if (confirmed) await persist(() => onRemove(saved.id));
+  }, [saved, pending, persist, onRemove, t]);
 
-  const handleDelete = useCallback(() => {
-    if (editor?.mode !== "edit" || editor.id === null) return;
-    const id = editor.id;
-    const label = allCommands.find((command) => command.id === id)?.label ?? "";
-    void (async () => {
-      const confirmed = await confirmDialog({
-        title: t("composer.quickCommands.deleteTitle"),
-        message: t("composer.quickCommands.deleteMessage", { label }),
-        confirmLabel: t("composer.quickCommands.delete"),
-        destructive: true,
-      });
-      if (!confirmed) return;
-      onRemove(id);
-      setEditor(null);
-      setError(null);
-    })();
-  }, [allCommands, editor, onRemove, t]);
-
-  const scopeValue = editor?.scope.type === "project" ? "project" : "global";
-
-  const headerTitle = resolveHeaderTitle(editor, t);
+  const scopeValue = editor?.scope.type ?? "global";
+  const headerTitle = resolveHeaderTitle(editor, saved, t);
   const header = useMemo<SheetHeader>(() => ({ title: headerTitle }), [headerTitle]);
 
   const footer = useMemo(() => {
@@ -217,6 +170,7 @@ export function QuickCommandsManageSheet({
           style={styles.footerButton}
           variant="secondary"
           onPress={closeEditor}
+          disabled={pending}
           testID="quick-commands-cancel"
         >
           {t("common.actions.cancel")}
@@ -225,13 +179,14 @@ export function QuickCommandsManageSheet({
           style={styles.footerButton}
           variant="default"
           onPress={handleSave}
+          disabled={pending}
           testID="quick-commands-save"
         >
           {t("composer.quickCommands.save")}
         </Button>
       </View>
     );
-  }, [closeEditor, editor, handleSave, openNew, t]);
+  }, [closeEditor, editor, handleSave, openNew, pending, t]);
 
   const scopeHintText = resolveScopeHint(scopeValue, projectName, t);
 
@@ -260,7 +215,7 @@ export function QuickCommandsManageSheet({
                 currentProjectId={projectId}
                 projectName={projectName}
                 withBorder={index > 0}
-                onPress={openEdit}
+                onPress={openEditor}
               />
             ))
           )}
@@ -269,9 +224,10 @@ export function QuickCommandsManageSheet({
         <View>
           <SettingsSection title={t("composer.quickCommands.labelLabel")}>
             <FormTextInput
-              key={`label-${editor.id ?? "new"}`}
+              key={`label-${editor.id}`}
               initialValue={editor.label}
               onChangeText={changeLabel}
+              editable={!pending}
               placeholder={t("composer.quickCommands.labelPlaceholder")}
               maxLength={MAX_QUICK_COMMAND_LABEL_LENGTH}
               accessibilityLabel={t("composer.quickCommands.labelLabel")}
@@ -280,9 +236,10 @@ export function QuickCommandsManageSheet({
           </SettingsSection>
           <SettingsSection title={t("composer.quickCommands.promptLabel")}>
             <FormTextInput
-              key={`prompt-${editor.id ?? "new"}`}
+              key={`prompt-${editor.id}`}
               initialValue={editor.prompt}
               onChangeText={changePrompt}
+              editable={!pending}
               placeholder={t("composer.quickCommands.promptPlaceholder")}
               maxLength={MAX_QUICK_COMMAND_PROMPT_LENGTH}
               multiline
@@ -295,8 +252,16 @@ export function QuickCommandsManageSheet({
             <SettingsSection title={t("composer.quickCommands.scopeLabel")}>
               <SegmentedControl
                 options={[
-                  { value: "project", label: t("composer.quickCommands.scopeProject") },
-                  { value: "global", label: t("composer.quickCommands.scopeGlobal") },
+                  {
+                    value: "project",
+                    label: t("composer.quickCommands.scopeProject"),
+                    disabled: pending,
+                  },
+                  {
+                    value: "global",
+                    label: t("composer.quickCommands.scopeGlobal"),
+                    disabled: pending,
+                  },
                 ]}
                 value={scopeValue}
                 onValueChange={changeScope}
@@ -312,8 +277,13 @@ export function QuickCommandsManageSheet({
               </View>
             </SettingsSection>
           ) : null}
-          {editor.mode === "edit" ? (
-            <Button variant="destructive" onPress={handleDelete} testID="quick-commands-delete">
+          {saved ? (
+            <Button
+              variant="destructive"
+              onPress={handleDelete}
+              disabled={pending}
+              testID="quick-commands-delete"
+            >
               {t("composer.quickCommands.delete")}
             </Button>
           ) : null}
@@ -324,9 +294,13 @@ export function QuickCommandsManageSheet({
   );
 }
 
-function resolveHeaderTitle(editor: EditorState | null, t: TFunction): string {
+function resolveHeaderTitle(
+  editor: QuickCommand | null,
+  saved: QuickCommand | undefined,
+  t: TFunction,
+): string {
   if (editor === null) return t("composer.quickCommands.sheetTitle");
-  if (editor.mode === "new") return t("composer.quickCommands.newCommand");
+  if (!saved) return t("composer.quickCommands.newCommand");
   return t("composer.quickCommands.editCommand");
 }
 

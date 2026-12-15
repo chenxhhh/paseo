@@ -118,11 +118,7 @@ import {
   resolveExecutablePath,
   type LatestReleaseLookup,
 } from "../release-check.js";
-import {
-  resolveCliUpdateSteps,
-  runUpdateCommands,
-  updatedForNewAgents,
-} from "../update-command.js";
+import { runCliUpdate, updatedForNewAgents } from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
 import {
   isProviderImageMarkdown,
@@ -1893,17 +1889,13 @@ export class ClaudeAgentClient implements AgentClient {
       const installed = await resolveInstalledClaude(this.runtimeSettings);
       if (!installed) return { status: "failed", message: "Claude Code is not installed" };
       const env = createProviderEnvSpec({ runtimeSettings: this.runtimeSettings });
-      const steps = await resolveCliUpdateSteps({
-        command: installed.executable,
-        args: installed.args,
-        env,
-        wrappedFlag: "--claude",
-        isWrappedVersionOutput: isWrappedClaudeVersionOutput,
-        signal: context.signal,
-      });
-      const result = await runUpdateCommands(
+      const result = await runCliUpdate(
         {
-          steps,
+          command: installed.executable,
+          args: installed.args,
+          env,
+          wrappedFlag: "--claude",
+          isWrappedVersionOutput: isWrappedClaudeVersionOutput,
           successMessage: updatedForNewAgents("Claude Code"),
         },
         context,

@@ -69,13 +69,42 @@ describe("resolveRunSheetBodyState", () => {
     });
   });
 
+  it("keeps an empty filtered list distinct from a schedule with no history", () => {
+    expect(
+      resolveRunSheetBodyState({
+        result: loaded(RUNS),
+        view: { kind: "list" },
+        filter: "failed",
+      }),
+    ).toEqual({ kind: "list", runs: [] });
+  });
+
+  it("navigates only among the runs visible in the filtered list", () => {
+    const first = { ...RUN, id: "first" };
+    const last = { ...RUN, id: "last" };
+    const skipped = { ...RUN, id: "skip", status: "failed" } as const;
+    const result = loaded([first, skipped, RUN, last]);
+    const filter = "succeeded";
+    const list = resolveRunSheetBodyState({ result, view: { kind: "list" }, filter });
+    expect(list).toEqual({ kind: "list", runs: [first, RUN, last] });
+    const view = { kind: "detail", runId: RUN.id } as const;
+    expect(resolveRunSheetBodyState({ result, view, filter })).toMatchObject({
+      kind: "detail",
+      run: RUN,
+      index: 1,
+      total: 3,
+      newer: first.id,
+      older: last.id,
+    });
+  });
+
   it("opens the detail for the selected run", () => {
     expect(
       resolveRunSheetBodyState({
         result: loaded(RUNS),
         view: { kind: "detail", runId: RUN.id },
       }),
-    ).toEqual({ kind: "detail", run: RUN });
+    ).toEqual({ kind: "detail", run: RUN, index: 0, total: 1, newer: undefined, older: undefined });
   });
 
   it("falls back to detail-missing when the viewed run disappears", () => {

@@ -21,6 +21,8 @@ import {
   toolbarGlyphTone,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
+import { useComposerLocked } from "@/composer/session";
+import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
@@ -36,54 +38,25 @@ const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foregroun
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 interface QuickCommandsButtonProps {
-  /** Project the composer belongs to; null means no project context (global commands only). */
-  projectId: string | null;
-  projectName: string | null;
+  serverId: string;
+  workspaceId: string | null;
   onInsert: (prompt: string) => void;
-  disabled?: boolean;
 }
 
-/**
- * Composer toolbar trigger for quick commands: preset prompts stored per
- * project or globally. Selecting one inserts its prompt at the cursor.
- */
-export function QuickCommandsButton({
-  projectId,
-  projectName,
-  onInsert,
-  disabled = false,
-}: QuickCommandsButtonProps) {
+export function QuickCommandsButton({ serverId, workspaceId, onInsert }: QuickCommandsButtonProps) {
   const { t } = useTranslation();
-  const { commands, allCommands, upsert, remove } = useQuickCommands(projectId);
+  const disabled = useComposerLocked();
+  const project = useWorkspaceFields(serverId, workspaceId, (workspace) => ({
+    id: workspace.projectId,
+    name: workspace.projectCustomName ?? workspace.projectDisplayName,
+  }));
+  const projectId = project?.id ?? null;
+  const { projectCommands, globalCommands, allCommands, upsert, remove } =
+    useQuickCommands(projectId);
   const [manageSheet, setManageSheet] = useState<"closed" | "list" | "new">("closed");
-
-  const projectCommands = useMemo(
-    () => commands.filter((command) => command.scope.type === "project"),
-    [commands],
-  );
-  const globalCommands = useMemo(
-    () => commands.filter((command) => command.scope.type === "global"),
-    [commands],
-  );
-
-  const handleInsert = useCallback(
-    (command: QuickCommand) => {
-      onInsert(command.prompt);
-    },
-    [onInsert],
-  );
-
-  const handleNew = useCallback(() => {
-    setManageSheet("new");
-  }, []);
-
-  const handleManage = useCallback(() => {
-    setManageSheet("list");
-  }, []);
-
-  const handleSheetClose = useCallback(() => {
-    setManageSheet("closed");
-  }, []);
+  const handleNew = useCallback(() => setManageSheet("new"), []);
+  const handleManage = useCallback(() => setManageSheet("list"), []);
+  const handleSheetClose = useCallback(() => setManageSheet("closed"), []);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const toolbarGlyph = toolbarGlyphsFor(controlSizingForLayout(isCompactFormFactor)).icon;
@@ -150,14 +123,14 @@ export function QuickCommandsButton({
           sheetTitle={triggerLabel}
           testID="composer-quick-commands-menu"
         >
-          {commands.length === 0 ? (
+          {projectCommands.length === 0 && globalCommands.length === 0 ? (
             <DropdownMenuHint>{t("composer.quickCommands.empty")}</DropdownMenuHint>
           ) : null}
-          {projectCommands.length > 0 && projectId !== null ? (
+          {projectCommands.length > 0 ? (
             <DropdownMenuLabel>{t("composer.quickCommands.sectionProject")}</DropdownMenuLabel>
           ) : null}
           {projectCommands.map((command) => (
-            <CommandMenuItem key={command.id} command={command} onSelect={handleInsert} />
+            <CommandMenuItem key={command.id} command={command} onInsert={onInsert} />
           ))}
           {projectCommands.length > 0 && globalCommands.length > 0 ? (
             <DropdownMenuSeparator />
@@ -166,7 +139,7 @@ export function QuickCommandsButton({
             <DropdownMenuLabel>{t("composer.quickCommands.sectionGlobal")}</DropdownMenuLabel>
           ) : null}
           {globalCommands.map((command) => (
-            <CommandMenuItem key={command.id} command={command} onSelect={handleInsert} />
+            <CommandMenuItem key={command.id} command={command} onInsert={onInsert} />
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -190,8 +163,7 @@ export function QuickCommandsButton({
         initialMode={manageSheet === "new" ? "new" : "list"}
         onClose={handleSheetClose}
         projectId={projectId}
-        projectName={projectName}
-        commands={commands}
+        projectName={project?.name ?? null}
         allCommands={allCommands}
         onUpsert={upsert}
         onRemove={remove}
@@ -202,16 +174,16 @@ export function QuickCommandsButton({
 
 function CommandMenuItem({
   command,
-  onSelect,
+  onInsert,
 }: {
   command: QuickCommand;
-  onSelect: (command: QuickCommand) => void;
+  onInsert: (prompt: string) => void;
 }) {
   const leadingIcon = useMemo(
     () => <ThemedZap size={16} uniProps={iconForegroundMutedMapping} />,
     [],
   );
-  const handleSelect = useCallback(() => onSelect(command), [command, onSelect]);
+  const handleSelect = useCallback(() => onInsert(command.prompt), [command.prompt, onInsert]);
   return (
     <DropdownMenuItem
       onSelect={handleSelect}

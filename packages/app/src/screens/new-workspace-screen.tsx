@@ -231,9 +231,6 @@ function useWorkspaceIsolation(input: {
   // The last isolation choice is remembered alongside the other New Workspace
   // form preferences (provider, model, mode). A manual in-screen pick overrides
   // the remembered default until the screen remounts.
-  // Existing-worktree is screen-local only: FormPreferences.isolation is a
-  // two-value enum shared with the schedule form, so persisting a third value
-  // would wipe stored preferences on parse.
   const { preferences } = useFormPreferences();
   const { manualIsolation, existingWorktreePath: chosenPath } = useNewWorkspaceSetupState(setup);
   const isolation = manualIsolation ?? preferences.isolation ?? "local";
@@ -375,6 +372,18 @@ function buildWorkspaceDraftSetupFromComposer(input: {
   };
 }
 
+function resolveDraftCwd(
+  fork: PendingWorkspaceDraftSetup | null | undefined,
+  workspaceDirectory: string,
+): string {
+  if (!fork) return workspaceDirectory;
+  return remapDraftCwdToWorkspace({
+    cwd: fork.setup.cwd,
+    sourceDirectory: fork.sourceDirectory,
+    workspaceDirectory,
+  });
+}
+
 function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
   forkDraftSetup: PendingWorkspaceDraftSetup | null | undefined;
   workspaceDirectory: string;
@@ -385,11 +394,7 @@ function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
     return undefined;
   }
   return buildWorkspaceDraftSetupFromComposer({
-    cwd: remapDraftCwdToWorkspace({
-      cwd: input.forkDraftSetup.setup.cwd,
-      sourceDirectory: input.forkDraftSetup.sourceDirectory,
-      workspaceDirectory: input.workspaceDirectory,
-    }),
+    cwd: resolveDraftCwd(input.forkDraftSetup, input.workspaceDirectory),
     provider: input.provider,
     composerState: input.composerState,
   });
@@ -448,17 +453,10 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   ];
   let navigated = false;
   const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
-  const initialAgentCwd = input.forkDraftSetup
-    ? remapDraftCwdToWorkspace({
-        cwd: input.forkDraftSetup.setup.cwd,
-        sourceDirectory: input.forkDraftSetup.sourceDirectory,
-        workspaceDirectory: cwd,
-      })
-    : cwd;
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
     config: buildWorkspaceDraftAgentConfig({
       provider,
-      cwd: initialAgentCwd,
+      cwd: resolveDraftCwd(input.forkDraftSetup, cwd),
       modeId: composerState.effectiveModeId || undefined,
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
@@ -1160,12 +1158,7 @@ export function NewWorkspaceScreen({
   );
 
   const pluginScreen = useMemo<NewWorkspaceItemsScreen>(
-    () => ({
-      project: pluginProject,
-      isolation: effectiveIsolation,
-      baseItem,
-      locked: isPending,
-    }),
+    () => ({ project: pluginProject, isolation: effectiveIsolation, baseItem, locked: isPending }),
     [baseItem, effectiveIsolation, isPending, pluginProject],
   );
 

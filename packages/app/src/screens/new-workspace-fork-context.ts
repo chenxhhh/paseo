@@ -1,8 +1,5 @@
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-
-function isLikelyWindowsPath(path: string): boolean {
-  return /^[a-zA-Z]:\//.test(path);
-}
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 function isChatHistoryTextAttachment(attachment: AgentAttachment): boolean {
   return attachment.type === "text" && attachment.contextKind === "chat_history";
@@ -19,50 +16,24 @@ export function remapDraftCwdToWorkspace(input: {
   sourceDirectory?: string | null;
   workspaceDirectory: string;
 }): string {
-  const cwd = input.cwd.trim();
-  const sourceDirectory = input.sourceDirectory?.trim();
-  const workspaceDirectory = input.workspaceDirectory.trim();
-  if (!cwd || !workspaceDirectory) {
-    return workspaceDirectory || cwd;
+  const workspace = input.workspaceDirectory.trim();
+  const cwd = normalizeWorkspacePath(input.cwd.trim());
+  if (!workspace || !cwd) return workspace || input.cwd.trim();
+
+  const windows = /^[A-Za-z]:\//.test(cwd) || cwd.startsWith("//");
+  const path = windows ? cwd.toLowerCase() : cwd;
+  const separator = workspace.includes("\\") && !workspace.includes("/") ? "\\" : "/";
+
+  // The draft may already point inside the destination, including a worktree nested in the source.
+  for (const directory of [workspace, input.sourceDirectory?.trim()]) {
+    const root = normalizeWorkspacePath(directory);
+    if (!root) continue;
+    const comparable = windows ? root.toLowerCase() : root;
+    if (path === comparable) return workspace;
+    const prefix = comparable.endsWith("/") ? comparable : comparable + "/";
+    if (!path.startsWith(prefix)) continue;
+    const suffix = cwd.slice(prefix.length).replaceAll("/", separator);
+    return workspace.replace(/[\\/]+$/, "") + separator + suffix;
   }
-  const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
-  const normalizedWorkspace = workspaceDirectory.replace(/\\/g, "/").replace(/\/+$/, "");
-  const compareCaseInsensitively =
-    isLikelyWindowsPath(normalizedCwd) ||
-    isLikelyWindowsPath(normalizedWorkspace) ||
-    (sourceDirectory ? isLikelyWindowsPath(sourceDirectory.replace(/\\/g, "/")) : false);
-  const comparableCwd = compareCaseInsensitively ? normalizedCwd.toLowerCase() : normalizedCwd;
-  const comparableWorkspace = compareCaseInsensitively
-    ? normalizedWorkspace.toLowerCase()
-    : normalizedWorkspace;
-  const separator =
-    workspaceDirectory.includes("\\") && !workspaceDirectory.includes("/") ? "\\" : "/";
-  if (comparableCwd === comparableWorkspace) {
-    return workspaceDirectory;
-  }
-  if (comparableCwd.startsWith(`${comparableWorkspace}/`)) {
-    const existingRelative = normalizedCwd.slice(normalizedWorkspace.length + 1);
-    return [workspaceDirectory.replace(/[\\/]+$/, ""), ...existingRelative.split("/")]
-      .filter(Boolean)
-      .join(separator);
-  }
-  if (!sourceDirectory) {
-    return workspaceDirectory;
-  }
-  const normalizedSource = sourceDirectory.replace(/\\/g, "/").replace(/\/+$/, "");
-  const comparableSource = compareCaseInsensitively
-    ? normalizedSource.toLowerCase()
-    : normalizedSource;
-  if (comparableCwd === comparableSource) {
-    return workspaceDirectory;
-  }
-  const relativePath = comparableCwd.startsWith(`${comparableSource}/`)
-    ? normalizedCwd.slice(normalizedSource.length + 1)
-    : "";
-  if (!relativePath) {
-    return workspaceDirectory;
-  }
-  return [workspaceDirectory.replace(/[\\/]+$/, ""), ...relativePath.split("/")]
-    .filter(Boolean)
-    .join(separator);
+  return workspace;
 }

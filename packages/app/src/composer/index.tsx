@@ -93,9 +93,7 @@ import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   useSessionStore,
-  type WorkspaceDescriptor,
 } from "@/stores/session-store";
-import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
@@ -334,13 +332,6 @@ const EMPTY_AGENT_STATE = {
   sessionMetrics: EMPTY_METRICS,
   model: null,
 };
-
-function selectQuickCommandWorkspaceMeta(w: WorkspaceDescriptor) {
-  return {
-    projectId: w.projectId ?? null,
-    projectName: w.projectCustomName ?? w.projectDisplayName ?? null,
-  };
-}
 
 function captureComposerTarget(serverId: string, agentId: string) {
   const session = useSessionStore.getState().sessions[serverId];
@@ -1318,16 +1309,6 @@ function ComposerContentImpl({
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
   }, [agentId, serverId]);
 
-  // Quick commands bind to the workspace's project; composers without a
-  // workspace (drafts) offer the global commands only.
-  const quickCommandWorkspace = useWorkspaceFields(
-    serverId,
-    workspaceId ?? null,
-    selectQuickCommandWorkspaceMeta,
-  );
-  const quickCommandProjectId = quickCommandWorkspace?.projectId ?? null;
-  const quickCommandProjectName = quickCommandWorkspace?.projectName ?? null;
-
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
   const isCompactLayout = resolveCompactLayout({
@@ -1506,9 +1487,7 @@ function ComposerContentImpl({
     (prompt: string) => {
       const snapshot = messageInputRef.current?.getInputSnapshot();
       const text = snapshot?.text ?? textSource.getSnapshot();
-      const cursorIndex = snapshot
-        ? Math.min(snapshot.selection.start, text.length)
-        : Math.min(cursor.getState(), text.length);
+      const cursorIndex = snapshot?.selection.start ?? cursor.getState();
       const insertion = buildQuickCommandInsertion({ text, prompt, cursorIndex });
       replaceUserInput(insertion.text, insertion.selection);
       void takeInputFocus({ selection: insertion.selection }).catch(() => {});
@@ -2400,10 +2379,9 @@ function ComposerContentImpl({
         {controls}
         {mode.showAgentControls ? (
           <QuickCommandsButton
-            projectId={quickCommandProjectId}
-            projectName={quickCommandProjectName}
+            serverId={serverId}
+            workspaceId={workspaceId ?? null}
             onInsert={insertQuickCommandPrompt}
-            disabled={isComposerLocked}
           />
         ) : null}
       </ComposerInputProvider>
@@ -2415,12 +2393,10 @@ function ComposerContentImpl({
     focusInput,
     insertQuickCommandPrompt,
     isCompactLayout,
-    isComposerLocked,
     isFullscreen,
     mode.showAgentControls,
-    quickCommandProjectId,
-    quickCommandProjectName,
     serverId,
+    workspaceId,
   ]);
 
   const handleAttachButtonRef = useCallback((node: View | null) => {

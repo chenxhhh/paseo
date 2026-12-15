@@ -26,43 +26,14 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import {
+  areEquivalentPaths,
+  createPathEquivalenceMatcher,
+  createRealpathAwarePathMatcher,
+} from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 import { isSameOrDescendantPath } from "../../path-utils.js";
-
-export interface InheritedWorktreeProjectIdInput {
-  callerWorkspaceId: string | undefined;
-  resolvedSourceCwd: string;
-  workspaceRegistry: Pick<WorkspaceRegistry, "get"> | undefined;
-  projectRegistry?: Pick<ProjectRegistry, "get">;
-}
-
-/** A worktree can inherit the active caller workspace's project when their paths overlap. */
-export async function resolveInheritedProjectIdForWorktreeCreate(
-  input: InheritedWorktreeProjectIdInput,
-): Promise<string | undefined> {
-  if (!input.callerWorkspaceId || !input.workspaceRegistry) return undefined;
-  const workspace = await input.workspaceRegistry.get(input.callerWorkspaceId);
-  if (!workspace?.projectId || workspace.archivedAt) return undefined;
-  if (!worktreeSourceOverlapsCallerCwd(input.resolvedSourceCwd, workspace.cwd)) return undefined;
-  if (input.projectRegistry) {
-    const project = await input.projectRegistry.get(workspace.projectId);
-    if (!project || project.archivedAt) return undefined;
-  }
-  return workspace.projectId;
-}
-
-export function worktreeSourceOverlapsCallerCwd(
-  resolvedSourceCwd: string,
-  callerWorkspaceCwd: string,
-): boolean {
-  return (
-    areEquivalentPaths(resolvedSourceCwd, callerWorkspaceCwd) ||
-    isSameOrDescendantPath(callerWorkspaceCwd, resolvedSourceCwd) ||
-    isSameOrDescendantPath(resolvedSourceCwd, callerWorkspaceCwd)
-  );
-}
 
 export interface ResolveOrCreateWorkspaceIdInput {
   createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
@@ -568,34 +539,33 @@ export function createWorkspaceProvisioningService(deps: {
     }
 
     const workspaces = await workspaceRegistry.listActive();
-    const sourceWorkspaces = [
-      ...workspaces.filter((workspace) => areEquivalentPaths(workspace.cwd, input.sourceCwd)),
-      ...workspaces.filter((workspace) => areEquivalentPaths(workspace.cwd, input.repoRoot)),
-      ...workspaces.filter(
-        (workspace) =>
-          workspace.worktreeRoot && areEquivalentPaths(workspace.worktreeRoot, input.repoRoot),
-      ),
+    const matchesSource = createPathEquivalenceMatcher(input.sourceCwd);
+    const matchesRoot = createPathEquivalenceMatcher(input.repoRoot);
+    // Prefer the source directory, then its checkout, then the caller for nested paths.
+    const candidates = [
+      ...workspaces.filter((w) => matchesSource(w.cwd)),
+      ...workspaces.filter((w) => matchesRoot(w.cwd)),
+      ...workspaces.filter((w) => w.worktreeRoot && matchesRoot(w.worktreeRoot)),
     ];
-    for (const projectId of new Set(sourceWorkspaces.map((workspace) => workspace.projectId))) {
+    const projectIds = new Set(candidates.map((w) => w.projectId));
+    const caller = workspaces.find((w) => w.workspaceId === input.callerWorkspaceId);
+    if (
+      caller?.projectId &&
+      (isSameOrDescendantPath(caller.cwd, input.sourceCwd) ||
+        isSameOrDescendantPath(input.sourceCwd, caller.cwd))
+    ) {
+      projectIds.add(caller.projectId);
+    }
+    for (const projectId of projectIds) {
       if (projectId === null) {
         throw new Error(
           "Cannot create a worktree from a projectless workspace without an explicit projectId",
         );
       }
-      const project = await projectRegistry.get(projectId);
-      if (project && !project.archivedAt) return refreshProjectKind(project);
       // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
       // Orphaned legacy workspace FKs fall through to the next candidate.
-    }
-
-    const callerProjectId = await resolveInheritedProjectIdForWorktreeCreate({
-      callerWorkspaceId: input.callerWorkspaceId,
-      resolvedSourceCwd: input.sourceCwd,
-      workspaceRegistry,
-    });
-    if (callerProjectId) {
-      const callerProject = await projectRegistry.get(callerProjectId);
-      if (callerProject && !callerProject.archivedAt) return refreshProjectKind(callerProject);
+      const project = await projectRegistry.get(projectId);
+      if (project && !project.archivedAt) return refreshProjectKind(project);
     }
 
     const checkout = await workspaceGitService.getCheckout(input.repoRoot);

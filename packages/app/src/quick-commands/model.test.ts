@@ -5,7 +5,7 @@ import {
   canAddQuickCommand,
   normalizeQuickCommand,
   normalizeQuickCommands,
-  quickCommandMatchesProject,
+  groupQuickCommands,
   quickCommandPromptPreview,
   removeQuickCommand,
   sliceByCodePoints,
@@ -80,19 +80,24 @@ describe("normalizeQuickCommands", () => {
   });
 });
 
-describe("quickCommandMatchesProject", () => {
-  const global = command({ id: "g", scope: { type: "global" } });
-  const project = command({ id: "p", scope: { type: "project", projectId: "proj-1" } });
+describe("groupQuickCommands", () => {
+  const global = command({ id: "global" });
+  const project = command({ id: "one", scope: { type: "project", projectId: "proj-1" } });
+  const other = command({ id: "two", scope: { type: "project", projectId: "proj-2" } });
+  const commands = [project, global, other];
 
-  it("global commands match everywhere, even without project context", () => {
-    expect(quickCommandMatchesProject(global, "proj-1")).toBe(true);
-    expect(quickCommandMatchesProject(global, null)).toBe(true);
+  it("offers only global commands without project context", () => {
+    expect(groupQuickCommands(commands, null)).toEqual({
+      globalCommands: [global],
+      projectCommands: [],
+    });
   });
 
-  it("project commands match only their own project", () => {
-    expect(quickCommandMatchesProject(project, "proj-1")).toBe(true);
-    expect(quickCommandMatchesProject(project, "proj-2")).toBe(false);
-    expect(quickCommandMatchesProject(project, null)).toBe(false);
+  it("separates project commands from global ones and hides other projects", () => {
+    expect(groupQuickCommands(commands, "proj-1")).toEqual({
+      globalCommands: [global],
+      projectCommands: [project],
+    });
   });
 });
 

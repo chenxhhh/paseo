@@ -25,6 +25,7 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
@@ -212,8 +213,9 @@ export function ScheduleRow({
   const productName = scheduleProductName(schedule);
   const badge = stateBadge(state);
   const canRun = canRunScheduleNow(schedule, state);
-  // Hover-only on desktop; agent-target (heartbeat) schedules have no history entry.
-  const canShowHistoryShortcut = !isCompact && isHovered && schedule.target.type !== "agent";
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const canShowHistoryShortcut =
+    !isCompact && (isHovered || revealsWithoutHover) && schedule.target.type !== "agent";
 
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
@@ -280,11 +282,6 @@ export function ScheduleRow({
   );
 }
 
-/**
- * Desktop-only shortcut that fades in while the row is hovered: one click opens
- * the run-history sheet without going through the kebab menu. Touch form
- * factors never hover, so they keep using the menu entry.
- */
 function RowHistoryButton({
   scheduleId,
   onPress,
