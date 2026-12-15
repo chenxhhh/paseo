@@ -1,4 +1,4 @@
-import { warmMetro } from "./metro-warmup.mjs";
+import { COLD_BUNDLE_TIMEOUT_MS, warmMetro } from "./metro-warmup.mjs";
 export { warmMetro } from "./metro-warmup.mjs";
 import { startStaticWebServer } from "./static-web-server";
 export { startStaticWebServer } from "./static-web-server";
@@ -135,6 +135,11 @@ async function loadHarnessEnvironment(repoRoot: string): Promise<void> {
   if (existsSync(envTestPath)) dotenv.config({ path: envTestPath });
 }
 
+const METRO_START_TIMEOUT_MS = 120_000;
+// Playwright starts its setup clock before Expo starts listening. Leave the cold
+// compile its full budget even when two other browser workers share the runner.
+export const DEV_METRO_SETUP_TIMEOUT_MS = METRO_START_TIMEOUT_MS + COLD_BUNDLE_TIMEOUT_MS;
+
 export interface MetroServerHandle {
   port: number;
   baseUrl: URL;
@@ -162,9 +167,7 @@ export async function startMetroServer(options?: {
     }
     await waitForMetro(baseUrl, {
       label: "Metro web server",
-      // Cold-cache Windows bundling can exceed two minutes; success returns as
-      // soon as the probe passes, so a generous ceiling costs nothing.
-      timeoutMs: 300_000,
+      timeoutMs: METRO_START_TIMEOUT_MS,
       childProcess: metroProcess,
       getRecentOutput: metroOutput.dump,
     });

@@ -1,6 +1,6 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "./developer-ui.mjs";
-import { startMetroServer } from "./global-setup";
+import { DEV_METRO_SETUP_TIMEOUT_MS, startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EBaseUrl, getE2EDaemonPort } from "./helpers/daemon-port";
@@ -299,14 +299,12 @@ async function provideDevMetroBaseUrl(provide: (baseUrl: URL) => Promise<void>):
   }
 }
 
-const DEV_METRO_FIXTURE_TIMEOUT_MS = 180_000;
-
 const devBundleTest = test.extend<object, { devMetroBaseUrl: URL }>({
   devMetroBaseUrl: [
     async ({}, provide) => {
       await provideDevMetroBaseUrl(provide);
     },
-    { scope: "worker", timeout: DEV_METRO_FIXTURE_TIMEOUT_MS },
+    { scope: "worker", timeout: DEV_METRO_SETUP_TIMEOUT_MS },
   ],
   e2eDaemonEnvironment: [
     async ({ devMetroBaseUrl }, provide) => {

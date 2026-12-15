@@ -9,7 +9,11 @@ import {
   type WriteSql,
 } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
-import { SqliteTimelineBackend, timelineSchema } from "./internal/sqlite-backend.js";
+import {
+  FIND_SUBMITTED_PROMPT_RECORD_SQL,
+  SqliteTimelineBackend,
+  timelineSchema,
+} from "./internal/sqlite-backend.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
@@ -661,5 +665,64 @@ describe("SQLite timeline reads", () => {
       { turnId: "new", item: { status: "running" } },
     ]);
     await timeline.close();
+  });
+
+  it("uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL", () => {
+    const database = openTestTimelineDatabase();
+    void new SqliteTimelineBackend(database);
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${FIND_SUBMITTED_PROMPT_RECORD_SQL}`,
+        1,
+        "m1",
+      ),
+    );
+    const details = plan.map((row) => row.detail).join("\n");
+    expect(details).toContain("timeline_rows_client_message");
+    expect(details).not.toContain("timeline_rows_active");
+    database.close();
+  });
+
+  it("finds active submitted prompt records by client_message_id, ignores retired rows, and isolates scopes", () => {
+    const database = openTestTimelineDatabase();
+    const backend = new SqliteTimelineBackend(database);
+    const otherScope: TimelineScope = { agentId: "other-agent" };
+    backend.create(scope, { epoch: "e" });
+    backend.create(otherScope, { epoch: "e" });
+
+    // No match yet.
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
+    backend.append(scope, [
+      entry({ type: "user_message", text: "first", messageId: "m1", clientMessageId: "c1" }),
+      entry({ type: "user_message", text: "second", messageId: "m2", clientMessageId: "c1" }),
+    ]);
+    backend.append(otherScope, [
+      entry({ type: "user_message", text: "other", messageId: "m-other", clientMessageId: "c1" }),
+    ]);
+
+    // Earliest active row in scope is matched.
+    const matched = backend.findSubmittedPrompt(scope, "c1");
+    expect(matched?.item).toEqual({
+      type: "user_message",
+      text: "first",
+      messageId: "m1",
+      clientMessageId: "c1",
+    });
+
+    // Other scope is unaffected.
+    const otherMatched = backend.findSubmittedPrompt(otherScope, "c1");
+    expect(otherMatched?.item).toEqual({
+      type: "user_message",
+      text: "other",
+      messageId: "m-other",
+      clientMessageId: "c1",
+    });
+
+    // Retire all rows in scope, then verify no active match exists.
+    database.write((sql) => sql.run("UPDATE timeline_rows SET retired_by = 1"));
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
+    database.close();
   });
 });
