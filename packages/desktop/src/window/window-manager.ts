@@ -1,3 +1,4 @@
+import { sendIfAlive } from "./send-if-alive.js";
 import {
   app,
   BrowserWindow,
@@ -219,19 +220,7 @@ export function sendToWindowIfAlive(
   channel: string,
   payload: unknown,
 ): void {
-  if (
-    win.isDestroyed() ||
-    win.webContents.isDestroyed() ||
-    win.webContents.isCrashed() ||
-    !win.webContents.mainFrame
-  ) {
-    return;
-  }
-  try {
-    win.webContents.send(channel, payload);
-  } catch {
-    // Ignore if the render frame was disposed mid-flight.
-  }
+  if (!win.isDestroyed()) sendIfAlive(win.webContents, channel, payload);
 }
 
 export function broadcastToLiveWindows(channel: string, payload: unknown): void {

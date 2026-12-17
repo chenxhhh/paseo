@@ -251,6 +251,8 @@ export const ru: TranslationResources = {
       changeRequestUpdate_mr: "Обновление MR",
       switchesTo: "Переключится на {{provider}}",
       attachmentCount_one: "Вложений: {{count}}",
+      attachmentCount_few: "Вложений: {{count}}",
+      attachmentCount_many: "Вложений: {{count}}",
       attachmentCount_other: "Вложений: {{count}}",
       alreadySending: "Сообщение уже отправляется",
       loadFailed: "Не удалось загрузить очередь",
@@ -276,6 +278,11 @@ export const ru: TranslationResources = {
       removeBrowserElement: "Удалить вложение с элементом браузера",
       openReview: "Открыть вложение проверки",
       removeReview: "Удалить вложение проверки",
+      kindImage_one: "Изображений: {{count}}",
+      kindImage_few: "Изображений: {{count}}",
+      kindImage_many: "Изображений: {{count}}",
+      kindImage_other: "Изображений: {{count}}",
+      untitledImage: "Изображение",
     },
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
@@ -1004,14 +1011,10 @@ export const ru: TranslationResources = {
         openUrl: "Открыть URL туннеля",
         copyUrl: "Скопировать URL туннеля",
         stop: "Остановить туннель",
-        loadingProviders: "Проверка провайдеров туннелей...",
-        noProviders: "Нет доступных провайдеров туннелей.",
         providersLoadFailed: "Не удалось загрузить провайдеров туннелей.",
-        retry: "Повторить",
         openFailed: "Не удалось открыть туннель для {{scriptName}}",
         stopFailed: "Не удалось остановить туннель для {{scriptName}}",
         errorFallback: "Ошибка туннеля.",
-        unavailable: "Недоступно",
       },
       states: {
         exitCode: "Код выхода: {{code}}",
@@ -1174,6 +1177,13 @@ export const ru: TranslationResources = {
             "Будет остановлен {{count}} работающий агент (отмена не возобновит остановленный ход)",
           runningAgents:
             "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
+          uncommittedFileDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          uncommittedFilesDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          folderItemsDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          checkFailed: "Не удалось проверить рабочее пространство: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1504,6 +1514,9 @@ export const ru: TranslationResources = {
     plugins: {
       title: "Плагины",
     },
+    workspaces: {
+      title: "Рабочие пространства",
+    },
     host: {
       noHost: "Нет хоста",
       switchTitle: "Сменить хост",
@@ -1563,6 +1576,11 @@ export const ru: TranslationResources = {
           "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, а терминалы будут закрыты. Файлы на диске не будут изменены.",
         removeMessageWithRunningAgents:
           "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и остановлено: {{runningAgents}} (с архивацией {{agents}} и закрытием терминалов). Файлы на диске не будут изменены.",
+        removeMessageDisposingWorktrees:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageWithWarnings: "Удалить проект «{{projectName}}»?\n\n{{warnings}}",
         workspaceCount_one: "{{count}} рабочее пространство",
         workspaceCount_few: "{{count}} рабочих пространства",
         workspaceCount_many: "{{count}} рабочих пространств",
@@ -1652,6 +1670,8 @@ export const ru: TranslationResources = {
         archivedCount: "Архивировано рабочих пространств: {{count}}",
         undoArchive: "Отменить",
         undoArchiveFailed: "Не удалось отменить архивацию",
+        archivedDirectoryLeftBehind:
+          "Рабочее пространство архивировано. Его папка осталась на диске: {{path}}",
       },
     },
   },
@@ -3513,9 +3533,13 @@ export const ru: TranslationResources = {
         relay: "Ретранслятор",
         local: "Локальный",
         remoteSsh: "Удалённый SSH",
+        routedVia: "Через {{origin}}",
       },
       connectionKinds: {
         local: "Локальный",
+        localSocket: "Локальный сокет",
+        localPipe: "Локальный канал",
+        localhost: "Локальный хост",
         relay: "Ретранслятор",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -4031,6 +4055,12 @@ export const ru: TranslationResources = {
       switch: "открыть",
       cancel: "отмена",
     },
+  },
+  tunnels: {
+    unavailable: "Недоступно",
+    loadingProviders: "Проверка провайдеров туннелей...",
+    noProviders: "Нет доступных провайдеров туннелей.",
+    retry: "Повторить",
   },
   mcpServer: mcpServer.ru,
 };

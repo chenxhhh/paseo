@@ -1,28 +1,12 @@
+import { sendIfAlive } from "../window/send-if-alive.js";
 import { describe, expect, it, vi } from "vitest";
-
-const { getAllWindowsMock } = vi.hoisted(() => ({
-  getAllWindowsMock: vi.fn<() => unknown[]>(() => []),
-}));
-
-vi.mock("electron", () => ({
-  BrowserWindow: {
-    getAllWindows: getAllWindowsMock,
-  },
-  app: { getPath: () => "/tmp" },
-  Menu: {},
-  clipboard: {},
-  ipcMain: {},
-  nativeTheme: { shouldUseDarkColors: false },
-  shell: {},
-}));
-
 import {
   buildSshArgs,
   buildSshSpawnEnv,
   createLocalTransportManager,
-  emitTransportEvent,
   LOCAL_TRANSPORT_SETUP_TIMEOUT_MS,
   parseTransportTarget,
+  resolveLocalTransportSocketPath,
   resolveSshFailureDetail,
   type TransportEndpoint,
   type TransportEventPayload,
@@ -247,45 +231,66 @@ describe("local transport session lifecycle", () => {
     expect(events).toEqual([]);
   });
 
-  it("skips crashed or destroyed windows without dropping delivery to live windows", () => {
-    const crashedSend = vi.fn(() => {
-      throw new Error("Render frame disposed");
-    });
-    const liveSend = vi.fn();
-    getAllWindowsMock.mockReturnValueOnce([
-      {
-        isDestroyed: () => false,
-        webContents: {
-          isDestroyed: () => false,
-          isCrashed: () => true,
-          mainFrame: {},
-          send: crashedSend,
-        },
-      },
-      {
-        isDestroyed: () => false,
-        webContents: {
-          isDestroyed: () => false,
-          isCrashed: () => false,
-          mainFrame: null,
-          send: crashedSend,
-        },
-      },
-      {
-        isDestroyed: () => false,
-        webContents: {
-          isDestroyed: () => false,
-          isCrashed: () => false,
-          mainFrame: {},
-          send: liveSend,
-        },
-      },
-    ]);
-
+  it("skips unavailable renderers and sends only to the target window", () => {
+    const send = vi.fn();
+    const live = { isDestroyed: () => false, isCrashed: () => false, mainFrame: {}, send };
+    const channel = "paseo:event:local-daemon-transport-event";
     const payload: TransportEventPayload = { sessionId: "s-1", kind: "open" };
-    emitTransportEvent(payload);
+    sendIfAlive({ ...live, isDestroyed: () => true }, channel, payload);
+    sendIfAlive({ ...live, isCrashed: () => true }, channel, payload);
+    sendIfAlive({ ...live, mainFrame: null }, channel, payload);
+    expect(send).not.toHaveBeenCalled();
+    sendIfAlive(live, channel, payload);
+    expect(send).toHaveBeenCalledExactlyOnceWith(channel, payload);
+  });
 
-    expect(crashedSend).not.toHaveBeenCalled();
-    expect(liveSend).toHaveBeenCalledWith("paseo:event:local-daemon-transport-event", payload);
+  it("refreshes a rotated Windows owner pipe from paseo.pid on reconnect without falling back to TCP", async () => {
+    const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    expect(
+      parseTransportTarget({
+        transportType: "pipe",
+        transportPath: oldPipe,
+        serverId: "srv_local",
+      }),
+    ).toEqual({
+      transportType: "pipe",
+      transportPath: oldPipe,
+      serverId: "srv_local",
+    });
+
+    // Matching daemon identity follows the newly published random owner pipe.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_local" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(newPipe);
+
+    // Different daemon identity keeps the originally requested pipe.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_other" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(oldPipe);
+
+    // Non-owner custom pipes are dialed verbatim.
+    const customPipe = "\\\\.\\pipe\\custom-paseo";
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: customPipe, serverId: "srv_local" },
+        async () => ({ serverId: "srv_local", ownerEndpoint: newPipe }),
+      ),
+    ).resolves.toBe(customPipe);
+
+    // Stopped daemon or missing ownerEndpoint keeps the pipe path instead of falling back.
+    await expect(
+      resolveLocalTransportSocketPath(
+        { transportType: "pipe", transportPath: oldPipe, serverId: "srv_local" },
+        async () => null,
+      ),
+    ).resolves.toBe(oldPipe);
   });
 });

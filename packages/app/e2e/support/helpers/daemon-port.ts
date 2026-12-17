@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
+import {
+  ownerRequest,
+  readOwnerEndpointFromHome,
+} from "../../../../server/src/server/test-utils/owner-request";
 import { escapeRegex } from "./regex";
 
 /** The shared web server can be a static export, a local Metro or a remote Metro. */
@@ -31,21 +33,16 @@ export function getE2EDaemonPort(): string {
   return port;
 }
 
-/**
- * Returns `requestInit` with the isolated E2E daemon's `local-credential`
- * bearer header for authenticating direct `/_internal/mcp/agents` owner calls.
- */
-export function getE2EMcpRequestInit(): { headers: Record<string, string> } {
+export function getE2EMcpRequestInit(): RequestInit {
   const paseoHome = process.env.E2E_PASEO_HOME;
   if (!paseoHome) {
     throw new Error("E2E_PASEO_HOME is not set (expected from the Playwright worker fixture).");
   }
-  const token = readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim();
-  return {
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-  };
+  const endpoint = readOwnerEndpointFromHome(paseoHome);
+  if (!endpoint) {
+    throw new Error(`E2E daemon in ${paseoHome} has not published an ownerEndpoint in paseo.pid.`);
+  }
+  return ownerRequest(endpoint);
 }
 
 /**
