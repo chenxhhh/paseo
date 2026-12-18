@@ -2385,9 +2385,34 @@ export class AgentManager {
     return await this.timeline.fetch({ agentId: id }, options);
   }
 
-  async listProviderSubagents(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
+  async listProviderSubagents(
+    parentAgentId: string,
+    options?: { includeArchived?: boolean },
+  ): Promise<ProviderSubagentDescriptor[]> {
     this.requirePublicParent(parentAgentId);
-    return await this.providerSubagents.list(parentAgentId);
+    return await this.providerSubagents.list(parentAgentId, options);
+  }
+
+  async archiveProviderSubagents(
+    parentAgentId: string,
+    options?: {
+      subagentIds?: readonly string[];
+      parentSubagentId?: string | null;
+      archivedAt?: string;
+    },
+  ): Promise<{
+    archived: Array<{ subagentId: string; archivedAt: string }>;
+    skippedIds: string[];
+  }> {
+    this.requirePublicParent(parentAgentId);
+    const result = await this.providerSubagents.archiveFinished(parentAgentId, options);
+    for (const event of result.events) {
+      this.publishProviderSubagent(event);
+    }
+    return {
+      archived: result.archived,
+      skippedIds: result.skippedIds,
+    };
   }
 
   listAgentBackgroundWork(agentId: string): AgentBackgroundWorkItem[] {
@@ -9744,8 +9769,10 @@ export function commandMayHaveChangedExternalState(command: string): boolean {
   // watchers. Local git mutations (commit, checkout, merge, rebase, reset,
   // pull) are already caught by watchers on .git/HEAD and refs/heads/.
   return (
-    // GitHub PR operations (merge, close, create, edit, comment, review)
-    /\bgh\s+pr\s+(merge|close|create|edit|comment|review)\b/.test(normalized) ||
+    // Forge PR/MR operations across supported CLIs (GitHub `gh pr`, GitLab `glab mr`, Gitea `tea pr`, Forgejo `fj pr`)
+    /\b(?:gh\s+pr\s+(?:merge|close|create|edit|comment|review)|glab\s+mr\s+(?:merge|close|create|update|note|approve)|(?:tea|fj)\s+pr\s+(?:merge|close|create|edit|comment|review))\b/.test(
+      normalized,
+    ) ||
     // Pushes to remote — local refs unchanged, but remote state (PR checks,
     // mergeable status) may shift immediately after.
     /\bgit\s+push\b/.test(normalized) ||

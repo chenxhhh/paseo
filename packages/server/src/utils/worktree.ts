@@ -40,8 +40,8 @@ import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
 import { getCurrentBranch } from "./checkout-git.js";
+import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
-  isSyntheticPrRemote,
   resolveBaseRefBranch,
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
@@ -399,14 +399,6 @@ export async function getWorktreeTeardownCommands(
   options: WorktreeProjectConfigOptions,
 ): Promise<string[]> {
   return (await readPaseoConfigOrThrow(options))?.worktree?.teardown ?? [];
-}
-
-const DEFAULT_WORKTREE_GIT_TIMEOUT_MS = 120_000;
-
-/** Large checkouts can override the timeout with PASEO_WORKTREE_GIT_TIMEOUT_MS. */
-function resolveWorktreeGitTimeoutMs(): number {
-  const timeout = Number(process.env.PASEO_WORKTREE_GIT_TIMEOUT_MS);
-  return Number.isFinite(timeout) && timeout > 0 ? timeout : DEFAULT_WORKTREE_GIT_TIMEOUT_MS;
 }
 
 export async function getWorktreeTeardownTimeoutMs(
@@ -2074,7 +2066,7 @@ async function createWorktreeAtRepositoryRoot({
     // Primitive owner for `git worktree add`; callers route through createWorktreeCore.
     await runGitCommand(["worktree", "add", worktreePath, ...sourcePlan.addArguments], {
       cwd,
-      timeout: resolveWorktreeGitTimeoutMs(),
+      timeout: 120_000,
     });
     worktreePath = await normalizePathForOwnership(worktreePath);
 
@@ -3396,11 +3388,12 @@ export async function resolveGitRefUntrustedSource(options: {
       envOverlay: READ_ONLY_GIT_ENV,
       acceptExitCodes: [0, 1, 128],
     });
-    const remotes = stdout
-      .split("\n")
-      .map((name) => name.trim())
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length || a.localeCompare(b));
+    const remotes = sortGitRemoteNames(
+      stdout
+        .split(/\r?\n/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    );
     const matchingRemote = remotes.find((remote) => trimmed.startsWith(`${remote}/`));
     if (matchingRemote && (await gitRefExists(cwd, `refs/remotes/${trimmed}`))) {
       return readRemoteUntrustedSource(cwd, matchingRemote);

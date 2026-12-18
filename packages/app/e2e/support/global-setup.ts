@@ -9,12 +9,15 @@ import path from "node:path";
 import net from "node:net";
 import dotenv from "dotenv";
 
-interface WaitForMetroOptions {
+export interface WaitForServerOptions {
+  host?: string;
   timeoutMs?: number;
   label: string;
   childProcess?: ChildProcess | null;
   getRecentOutput?: () => string;
 }
+
+type ServerProbe = (host: string, port: number) => Promise<void>;
 
 const RESERVED_LOCAL_PORTS = new Set([
   6767, // Installed daemon.
@@ -60,9 +63,26 @@ async function getAvailableE2EPort(): Promise<number> {
   }
 }
 
-export async function waitForMetro(baseUrl: URL, options: WaitForMetroOptions): Promise<void> {
-  const { timeoutMs = 15_000, label, childProcess, getRecentOutput } = options;
-  const statusUrl = new URL("status", baseUrl);
+async function connectToServer(host: string, port: number): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.connect(port, host, () => {
+      socket.end();
+      resolve();
+    });
+    socket.setTimeout(1_000, () => {
+      socket.destroy();
+      reject(new Error(`Connection timed out to ${host}:${port}`));
+    });
+    socket.on("error", reject);
+  });
+}
+
+async function waitForServer(
+  port: number,
+  options: WaitForServerOptions,
+  probe: ServerProbe = connectToServer,
+): Promise<void> {
+  const { host = "127.0.0.1", timeoutMs = 15_000, label, childProcess, getRecentOutput } = options;
   const deadline = Date.now() + timeoutMs;
   let lastConnectionError: unknown = null;
 
@@ -70,11 +90,11 @@ export async function waitForMetro(baseUrl: URL, options: WaitForMetroOptions): 
     if (childProcess?.exitCode !== null && childProcess?.exitCode !== undefined) {
       const signal = childProcess.signalCode ? `, signal ${childProcess.signalCode}` : "";
       throw new Error(
-        `${label} exited before listening on ${baseUrl.href} (exit code ${childProcess.exitCode}${signal}).${formatRecentOutput(getRecentOutput)}`,
+        `${label} exited before listening on ${host}:${port} (exit code ${childProcess.exitCode}${signal}).${formatRecentOutput(getRecentOutput)}`,
       );
     }
     try {
-      await probeMetro(statusUrl);
+      await probe(host, port);
       return;
     } catch (error) {
       lastConnectionError = error;
@@ -87,20 +107,24 @@ export async function waitForMetro(baseUrl: URL, options: WaitForMetroOptions): 
       ? ` Last connection error: ${lastConnectionError.message}`
       : "";
   throw new Error(
-    `${label} did not start on ${baseUrl.href} within ${timeoutMs}ms.${reason}${formatRecentOutput(getRecentOutput)}`,
+    `${label} did not start on ${host}:${port} within ${timeoutMs}ms.${reason}${formatRecentOutput(getRecentOutput)}`,
   );
 }
 
-async function probeMetro(statusUrl: URL): Promise<void> {
-  const response = await fetch(statusUrl, {
+async function probeMetro(host: string, port: number): Promise<void> {
+  const response = await fetch(`http://${host}:${port}/status`, {
     signal: AbortSignal.timeout(1_000),
   });
   const body = (await response.text()).trim();
   if (response.status !== 200 || body !== "packager-status:running") {
     throw new Error(
-      `Expected Metro status at ${statusUrl.href}, received HTTP ${response.status}: ${JSON.stringify(body.slice(0, 200))}`,
+      `Expected Metro status on ${host}:${port}, received HTTP ${response.status}: ${JSON.stringify(body.slice(0, 200))}`,
     );
   }
+}
+
+export async function waitForMetro(port: number, options: WaitForServerOptions): Promise<void> {
+  await waitForServer(port, options, probeMetro);
 }
 
 function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): ChildProcess {
@@ -142,41 +166,31 @@ export const DEV_METRO_SETUP_TIMEOUT_MS = METRO_START_TIMEOUT_MS + COLD_BUNDLE_T
 
 export interface MetroServerHandle {
   port: number;
-  baseUrl: URL;
   close(): Promise<void>;
 }
 
 export async function startMetroServer(options?: {
   warm?: boolean;
   includeLazyChunks?: boolean;
-  baseUrl?: string;
 }): Promise<MetroServerHandle> {
-  const { warm = true, includeLazyChunks = true, baseUrl: reuseBaseUrl } = options ?? {};
-  // With E2E_BASE_URL pointing at an already-running dev Metro (e.g. the
-  // `npm run dev` server on 8081), reuse it instead of bundling a second copy
-  // from a cold cache alongside the dev server.
-  const localPort = reuseBaseUrl ? null : await getAvailableE2EPort();
-  const baseUrl = new URL(reuseBaseUrl || `http://localhost:${localPort}`);
-  const port = Number(baseUrl.port || (baseUrl.protocol === "https:" ? "443" : "80"));
+  const { warm = true, includeLazyChunks = true } = options ?? {};
+  const metroPort = await getAvailableE2EPort();
   const metroOutput = createLineBuffer();
   let metroProcess: ChildProcess | null = null;
 
   try {
-    if (localPort !== null) {
-      metroProcess = startMetro(localPort, metroOutput);
-    }
-    await waitForMetro(baseUrl, {
+    metroProcess = startMetro(metroPort, metroOutput);
+    await waitForMetro(metroPort, {
       label: "Metro web server",
       timeoutMs: METRO_START_TIMEOUT_MS,
       childProcess: metroProcess,
       getRecentOutput: metroOutput.dump,
     });
     if (warm) {
-      await warmMetro(baseUrl, { includeLazyChunks });
+      await warmMetro(metroPort, { includeLazyChunks });
     }
     return {
-      port,
-      baseUrl,
+      port: metroPort,
       close: async () => {
         await killProcessTree(metroProcess);
       },
@@ -201,7 +215,6 @@ export default async function globalSetup() {
   if (staticWebDir) {
     const resolvedDir = path.resolve(repoRoot, staticWebDir);
     const server = await startStaticWebServer(resolvedDir);
-    process.env.E2E_BASE_URL = `http://localhost:${server.port}/`;
     process.env.E2E_METRO_PORT = String(server.port);
     console.log(`[e2e] Static web export ready on port ${server.port} (${resolvedDir})`);
     return async () => {
@@ -210,10 +223,9 @@ export default async function globalSetup() {
     };
   }
 
-  const metro = await startMetroServer({ warm: true, baseUrl: process.env.E2E_BASE_URL });
-  process.env.E2E_BASE_URL = metro.baseUrl.href;
+  const metro = await startMetroServer({ warm: true });
   process.env.E2E_METRO_PORT = String(metro.port);
-  console.log(`[e2e] Metro warmed at ${metro.baseUrl.href}`);
+  console.log(`[e2e] Metro warmed on port ${metro.port}`);
 
   return async () => {
     await metro.close();

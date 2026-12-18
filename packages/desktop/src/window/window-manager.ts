@@ -1,4 +1,3 @@
-import { sendIfAlive } from "./send-if-alive.js";
 import {
   app,
   BrowserWindow,
@@ -215,27 +214,15 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
   });
 }
 
-export function sendToWindowIfAlive(
-  win: Pick<BrowserWindow, "isDestroyed" | "webContents">,
-  channel: string,
-  payload: unknown,
-): void {
-  if (!win.isDestroyed()) sendIfAlive(win.webContents, channel, payload);
-}
-
-export function broadcastToLiveWindows(channel: string, payload: unknown): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    sendToWindowIfAlive(win, channel, payload);
-  }
-}
-
 export function setupWindowResizeEvents(win: BrowserWindow): void {
-  // A resize/fullscreen event can fire while the window is tearing down or
-  // after its renderer process has crashed; sending to a destroyed webContents
-  // or disposed mainFrame throws. Guard so multi-window close or renderer OOM
-  // doesn't surface unhandled exceptions.
+  // A resize/fullscreen event can fire while the window is tearing down; sending
+  // to a destroyed webContents throws. Guard so multi-window close doesn't surface
+  // "Object has been destroyed" exceptions.
   const notifyResized = () => {
-    sendToWindowIfAlive(win, "paseo:window:resized", {});
+    if (win.isDestroyed() || win.webContents.isDestroyed()) {
+      return;
+    }
+    win.webContents.send("paseo:window:resized", {});
   };
 
   win.on("resize", notifyResized);

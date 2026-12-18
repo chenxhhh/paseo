@@ -3,7 +3,6 @@ const { resolve } = require("metro-resolver");
 const path = require("path");
 
 const projectRoot = __dirname;
-const workspaceRoot = path.resolve(projectRoot, "../..");
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
 const appSrcRoot = path.resolve(projectRoot, "src");
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
@@ -61,14 +60,11 @@ const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 // node crawler is the path used when Watchman is absent.
 config.resolver.useWatchman = false;
 
+const escapedAppSrcRoot = appSrcRoot
+  .split(path.sep)
+  .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
+  .join("[\\\\/]");
 const pathSeparatorPattern = "[\\\\/]";
-const escapePathForRegex = (targetPath) =>
-  targetPath
-    .split(path.sep)
-    .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
-    .join(pathSeparatorPattern);
-const escapedAppSrcRoot = escapePathForRegex(appSrcRoot);
-const escapedWorkspaceRoot = escapePathForRegex(workspaceRoot);
 
 config.resolver.extraNodeModules = {
   ...config.resolver.extraNodeModules,
@@ -77,78 +73,9 @@ config.resolver.extraNodeModules = {
   "react/jsx-runtime": path.join(appNodeModulesRoot, "react/jsx-runtime"),
   "react/jsx-dev-runtime": path.join(appNodeModulesRoot, "react/jsx-dev-runtime"),
 };
-const existingBlockList = config.resolver.blockList;
-let defaultBlockList = [];
-if (Array.isArray(existingBlockList)) {
-  defaultBlockList = existingBlockList;
-} else if (existingBlockList) {
-  defaultBlockList = [existingBlockList];
-}
-
-config.resolver.blockList = [
-  ...defaultBlockList,
-  new RegExp(
-    `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*|^${escapedWorkspaceRoot}(?:${pathSeparatorPattern}packages${pathSeparatorPattern}[^\\\\/]+)?${pathSeparatorPattern}\\.dev${pathSeparatorPattern}.*|^${escapedWorkspaceRoot}${pathSeparatorPattern}\\.claude${pathSeparatorPattern}worktrees${pathSeparatorPattern}.*)$`,
-  ),
-];
-
-function wrapCacheStoreWithConcurrencyLimit(store, maxConcurrent = 64) {
-  if (!store || typeof store.get !== "function" || typeof store.set !== "function") {
-    return store;
-  }
-  let active = 0;
-  const queue = [];
-  const acquire = () =>
-    new Promise((resolveSlot) => {
-      if (active < maxConcurrent) {
-        active += 1;
-        resolveSlot();
-      } else {
-        queue.push(resolveSlot);
-      }
-    });
-  const release = () => {
-    const next = queue.shift();
-    if (next) {
-      next();
-    } else {
-      active -= 1;
-    }
-  };
-  const runWithRetry = async (fn, isRead) => {
-    await acquire();
-    try {
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          return await fn();
-        } catch (err) {
-          const code = err && err.code;
-          const isTransientFsError = code === "EMFILE" || code === "ENFILE" || code === "EBUSY";
-          if (isTransientFsError && attempt < 4) {
-            await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
-            continue;
-          }
-          if (isTransientFsError) {
-            return isRead ? null : undefined;
-          }
-          throw err;
-        }
-      }
-    } finally {
-      release();
-    }
-  };
-
-  const originalGet = store.get.bind(store);
-  const originalSet = store.set.bind(store);
-  store.get = (key) => runWithRetry(() => originalGet(key), true);
-  store.set = (key, value) => runWithRetry(() => originalSet(key, value), false);
-  return store;
-}
-
-if (Array.isArray(config.cacheStores)) {
-  config.cacheStores = config.cacheStores.map((store) => wrapCacheStoreWithConcurrencyLimit(store));
-}
+config.resolver.blockList = new RegExp(
+  `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*)$`,
+);
 
 function isLocalModuleImport(moduleName) {
   return (

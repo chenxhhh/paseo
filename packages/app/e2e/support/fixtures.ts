@@ -3,7 +3,7 @@ import { hideDeveloperToasts } from "./developer-ui.mjs";
 import { DEV_METRO_SETUP_TIMEOUT_MS, startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
-import { getE2EBaseUrl, getE2EDaemonPort } from "./helpers/daemon-port";
+import { getE2EDaemonPort } from "./helpers/daemon-port";
 import { buildCreateAgentPreferences, buildSeededHost } from "./helpers/daemon-registry";
 import {
   createProjectPickerFixture,
@@ -26,7 +26,11 @@ interface TrackedProjectPickerFixture extends ProjectPickerFixture {
 // reliably for every test that uses this `test` object.
 const metroTest = base.extend({
   baseURL: async ({}, provide) => {
-    await provide(getE2EBaseUrl().href);
+    const metroPort = process.env.E2E_METRO_PORT;
+    if (!metroPort) {
+      throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
+    }
+    await provide(`http://localhost:${metroPort}`);
   },
 });
 
@@ -120,6 +124,13 @@ const test = daemonTest.extend<{
   paseoE2ESetup: [
     async ({ page, e2eOnboardingCompleted, e2eSeedDefaultHost }, provide, testInfo) => {
       const daemonPort = getE2EDaemonPort();
+      const metroPort = process.env.E2E_METRO_PORT;
+      if (!metroPort) {
+        throw new Error(
+          "E2E_METRO_PORT is not set. Ensure Playwright `globalSetup` starts Metro and exports E2E_METRO_PORT.",
+        );
+      }
+
       // Hard guardrail: never allow tests to hit the developer's default daemon.
       // This blocks both HTTP and WS attempts to :6767 (before any navigation).
       await page.route(/:(6767)\b/, (route) => route.abort());
@@ -263,12 +274,13 @@ const test = daemonTest.extend<{
 });
 
 export interface DevMetroLease {
-  baseUrl: URL;
+  port: string;
+  origin: string;
   release(): Promise<void>;
 }
 
 /**
- * Returns a Metro dev-server URL for specs that require a live Metro development bundle
+ * Returns a Metro dev-server port for specs that require a live Metro development bundle
  * (such as module evaluation recording or ad-hoc fixture entrypoints). Reuses the harness
  * Metro server when active, or starts an isolated Metro server on demand when the harness
  * serves a pre-built static web export.
@@ -278,44 +290,51 @@ async function acquireDevMetroPort(options?: {
   includeLazyChunks?: boolean;
 }): Promise<DevMetroLease> {
   if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
+    const port = process.env.E2E_METRO_PORT;
+    if (!port) {
+      throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
+    }
     return {
-      baseUrl: getE2EBaseUrl(),
+      port,
+      origin: `http://localhost:${port}`,
       release: async () => undefined,
     };
   }
   const metro = await startMetroServer(options);
+  const port = String(metro.port);
   return {
-    baseUrl: metro.baseUrl,
+    port,
+    origin: `http://localhost:${port}`,
     release: () => metro.close(),
   };
 }
 
-async function provideDevMetroBaseUrl(provide: (baseUrl: URL) => Promise<void>): Promise<void> {
+async function provideDevMetroOrigin(provide: (origin: string) => Promise<void>): Promise<void> {
   const lease = await acquireDevMetroPort({ warm: true, includeLazyChunks: false });
   try {
-    await provide(lease.baseUrl);
+    await provide(lease.origin);
   } finally {
     await lease.release();
   }
 }
 
-const devBundleTest = test.extend<object, { devMetroBaseUrl: URL }>({
-  devMetroBaseUrl: [
+const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
     async ({}, provide) => {
-      await provideDevMetroBaseUrl(provide);
+      await provideDevMetroOrigin(provide);
     },
     { scope: "worker", timeout: DEV_METRO_SETUP_TIMEOUT_MS },
   ],
   e2eDaemonEnvironment: [
-    async ({ devMetroBaseUrl }, provide) => {
+    async ({ devMetroOrigin }, provide) => {
       await provide(
-        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroBaseUrl.origin } : {},
+        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroOrigin } : {},
       );
     },
     { scope: "worker" },
   ],
-  baseURL: async ({ devMetroBaseUrl }, provide) => {
-    await provide(devMetroBaseUrl.href);
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
   },
 });
 

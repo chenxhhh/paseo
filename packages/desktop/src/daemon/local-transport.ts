@@ -1,4 +1,3 @@
-import { sendIfAlive } from "../window/send-if-alive.js";
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
 import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-files";
 import { connect } from "node:net";
@@ -488,8 +487,7 @@ export function registerTransportWindow(contents: WebContents): void {
       timeout.unref();
       return () => clearTimeout(timeout);
     },
-    emitEvent: (payload) =>
-      sendIfAlive(contents, "paseo:event:local-daemon-transport-event", payload),
+    emitEvent: (payload) => contents.send("paseo:event:local-daemon-transport-event", payload),
   });
   windowTransports.set(id, manager);
 

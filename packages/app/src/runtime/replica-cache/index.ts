@@ -342,7 +342,7 @@ const WorkspaceGitRuntimeSchema = z
   .nullable()
   .optional();
 
-const StoredWorkspaceSchema = z.object({
+const StoredWorkspaceSchema = z.strictObject({
   parentWorkspaceId: z.string().optional(),
   // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
   createdAt: IsoDateSchema.nullable(),

@@ -1,19 +1,11 @@
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Pause from "lucide-react-native/icons/pause";
 import Pencil from "lucide-react-native/icons/pencil";
 import Play from "lucide-react-native/icons/play";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useState, type ReactElement } from "react";
-import { useTranslation } from "react-i18next";
-import {
-  Pressable,
-  Text,
-  View,
-  type GestureResponderEvent,
-  type PressableStateCallbackType,
-} from "react-native";
+import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   DropdownMenu,
@@ -25,13 +17,11 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
-import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
-import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import { canRunScheduleNow, type ScheduleDerivedState } from "@/schedules/schedule-derivation";
+import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import {
   formatCadence,
   formatNextRun,
@@ -49,12 +39,10 @@ const ThemedPlay = withUnistyles(Play);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedKebab = withUnistyles(MoreVertical);
-const ThemedHistory = withUnistyles(History);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
-const historyIconProps = densityIconProps("sm", mutedColorMapping);
 
 const MENU_ICON_SIZE = 14;
 const PROVIDER_ICON_SIZE = 16;
@@ -73,7 +61,6 @@ export interface ScheduleRowActions {
   onPause: () => void;
   onResume: () => void;
   onRunNow: () => void;
-  onViewRuns: () => void;
   onDelete: () => void;
 }
 
@@ -201,7 +188,6 @@ export function ScheduleRow({
   onPause,
   onResume,
   onRunNow,
-  onViewRuns,
   onDelete,
 }: ScheduleRowProps): ReactElement {
   const isCompact = useIsCompactFormFactor();
@@ -212,10 +198,7 @@ export function ScheduleRow({
   const title = resolveScheduleTitle(schedule);
   const productName = scheduleProductName(schedule);
   const badge = stateBadge(state);
-  const canRun = canRunScheduleNow(schedule, state);
-  const revealsWithoutHover = useRevealsWithoutHover();
-  const canShowHistoryShortcut =
-    !isCompact && (isHovered || revealsWithoutHover) && schedule.target.type !== "agent";
+  const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
 
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
@@ -262,9 +245,6 @@ export function ScheduleRow({
 
         <View style={styles.trailing}>
           <StatusBadge label={badge.label} variant={badge.variant} />
-          {canShowHistoryShortcut ? (
-            <RowHistoryButton scheduleId={schedule.id} onPress={onViewRuns} />
-          ) : null}
           <ScheduleKebabMenu
             schedule={schedule}
             canRun={canRun}
@@ -273,7 +253,6 @@ export function ScheduleRow({
             onPause={onPause}
             onResume={onResume}
             onRunNow={onRunNow}
-            onViewRuns={onViewRuns}
             onDelete={onDelete}
           />
         </View>
@@ -282,49 +261,10 @@ export function ScheduleRow({
   );
 }
 
-function RowHistoryButton({
-  scheduleId,
-  onPress,
-}: {
-  scheduleId: string;
-  onPress: () => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      // Sit inside the row's Pressable; keep the tap from also opening the editor.
-      event.stopPropagation();
-      onPress();
-    },
-    [onPress],
-  );
-  const buttonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.historyButton,
-      pressed && styles.historyButtonPressed,
-    ],
-    [],
-  );
-
-  return (
-    <Pressable
-      onPress={handlePress}
-      hitSlop={8}
-      style={buttonStyle}
-      accessibilityRole={isNative ? "button" : undefined}
-      accessibilityLabel={t("scheduleRuns.history")}
-      testID={`schedule-row-history-${scheduleId}`}
-    >
-      <ThemedHistory uniProps={historyIconProps} />
-    </Pressable>
-  );
-}
-
 const editLeading = <ThemedPencil size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const pauseLeading = <ThemedPause size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const resumeLeading = <ThemedPlay size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const runLeading = <ThemedRotateCw size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
-const historyLeading = <ThemedHistory size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const deleteLeading = <ThemedTrash2 size={MENU_ICON_SIZE} uniProps={destructiveColorMapping} />;
 
 function ScheduleExecutionMenuItems({
@@ -404,22 +344,13 @@ function ScheduleKebabMenu({
   onPause,
   onResume,
   onRunNow,
-  onViewRuns,
   onDelete,
 }: Pick<
   ScheduleRowProps,
-  | "schedule"
-  | "pending"
-  | "onEdit"
-  | "onPause"
-  | "onResume"
-  | "onRunNow"
-  | "onViewRuns"
-  | "onDelete"
+  "schedule" | "pending" | "onEdit" | "onPause" | "onResume" | "onRunNow" | "onDelete"
 > & {
   canRun: boolean;
 }): ReactElement {
-  const { t } = useTranslation();
   const productName = scheduleProductName(schedule);
   const productNameLower = productName.toLowerCase();
   return (
@@ -441,15 +372,6 @@ function ScheduleKebabMenu({
         >
           Edit {productNameLower}
         </DropdownMenuItem>
-        {schedule.target.type !== "agent" ? (
-          <DropdownMenuItem
-            leading={historyLeading}
-            onSelect={onViewRuns}
-            testID={`schedule-menu-runs-${schedule.id}`}
-          >
-            {t("scheduleRuns.history")}
-          </DropdownMenuItem>
-        ) : null}
         <ScheduleExecutionMenuItems
           schedule={schedule}
           canRun={canRun}
@@ -539,16 +461,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.base,
   },
   kebabTriggerHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  historyButton: {
-    width: density.iconButton,
-    height: density.iconButton,
-    borderRadius: theme.borderRadius.full,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  historyButtonPressed: {
     backgroundColor: theme.colors.surface2,
   },
 }));

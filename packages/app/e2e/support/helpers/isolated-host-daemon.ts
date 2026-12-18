@@ -18,7 +18,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "@playwright/test";
 import { WebSocket } from "ws";
-import { getE2EBaseUrl } from "./daemon-port";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -74,8 +73,6 @@ export async function getAvailableHostDaemonPort(): Promise<number> {
  * it in between also accepts connections while the daemon exits with
  * EADDRINUSE. Only the daemon's own status reports its server id. Published
  * daemons can serve status before they accept WebSocket upgrades.
- * tsx cold-starting the dev supervisor can exceed 20s on Windows; success
- * returns on first probe, so the 90s ceiling only bounds the failure case.
  */
 async function waitForServer(
   port: number,
@@ -165,7 +162,8 @@ export async function startIsolatedHostDaemon(
 ): Promise<IsolatedHostDaemon> {
   let port = await getAvailableHostDaemonPort();
 
-  const metroOrigin = getE2EBaseUrl().origin;
+  const metroPort = process.env.E2E_METRO_PORT;
+  if (!metroPort) throw new Error("E2E_METRO_PORT is required to start an isolated host daemon");
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
@@ -248,14 +246,11 @@ export async function startIsolatedHostDaemon(
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
         PASEO_CORS_ORIGINS: options.environment?.PASEO_CORS_ORIGINS
-          ? `${metroOrigin},${options.environment.PASEO_CORS_ORIGINS}`
-          : metroOrigin,
+          ? `http://localhost:${metroPort},${options.environment.PASEO_CORS_ORIGINS}`
+          : `http://localhost:${metroPort}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         PASEO_NODE_ENV: "development",
         NODE_ENV: "development",
-        // The dev supervisor attaches --inspect by default; parallel e2e
-        // daemons and any developer daemon would fight over port 9229.
-        PASEO_NODE_INSPECT: "off",
       }),
       stdio: ["ignore", "ignore", "pipe"],
       detached: false,

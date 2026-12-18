@@ -570,14 +570,11 @@ it.each([true, false])(
       });
       const load = requests.find((request) => request.method === "session/load");
       expect(load.params.sessionId).toBe("saved-conversation");
-      if (supportsSystemPrompt) {
-        expect(load.params._meta?.antigravity?.systemPrompt?.append).toContain(
-          "A test system instruction",
-        );
-        expect(load.params._meta?.antigravity?.systemPrompt?.append).toContain("ask_question");
-      } else {
-        expect(load.params._meta).toBeUndefined();
-      }
+      expect(load.params._meta).toEqual(
+        supportsSystemPrompt
+          ? { antigravity: { systemPrompt: { append: "A test system instruction" } } }
+          : undefined,
+      );
     } finally {
       await connection.close();
     }
@@ -1455,81 +1452,6 @@ it("advertises form elicitation and bridges Antigravity ask_question into a ques
         events.find((event) => event.type === "session.turn" && event.state === "completed"),
       )
       .toBeDefined();
-  } finally {
-    await connection.close();
-  }
-});
-
-it("appends ask_question standalone tool-call instructions when agy supports systemPrompt.append even without a user systemPrompt", async () => {
-  const { directory, launch } = await launchAgent(`
-    const { appendFileSync } = require("node:fs");
-    const { createInterface } = require("node:readline");
-    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
-    createInterface({ input: process.stdin }).on("line", (line) => {
-      appendFileSync(process.env.CAPTURE, line + "\\n");
-      const message = JSON.parse(line);
-      if (message.method === "initialize") {
-        send({
-          id: message.id,
-          result: {
-            protocolVersion: 1,
-            agentCapabilities: {
-              loadSession: true,
-              _meta: { antigravity: { systemPrompt: { append: true } } },
-            },
-          },
-        });
-        return;
-      }
-      if (message.method === "session/new") {
-        send({
-          id: message.id,
-          result: {
-            sessionId: "agy-q-meta",
-            modes: {
-              currentModeId: "default",
-              availableModes: [{ id: "default", name: "Default" }],
-            },
-          },
-        });
-        send({
-          method: "session/update",
-          params: {
-            sessionId: "agy-q-meta",
-            update: { sessionUpdate: "available_commands_update", availableCommands: [] },
-          },
-        });
-        return;
-      }
-      if (message.method === "session/close") send({ id: message.id, result: {} });
-    });
-  `);
-  const connection = await createAntigravityProvider().connect({
-    launch,
-    versions: [1],
-    capabilities: ["prompt.message", "permission", "session.configure"],
-  });
-  const events: ProviderEvent[] = [];
-  connection.onEvent((event) => events.push(event));
-  try {
-    await connection.send({
-      type: "session.open",
-      requestId: "open",
-      sessionId: "test",
-      history: "skip",
-      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
-    });
-    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
-    const requests = (await readFile(launch.env.CAPTURE, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const openReq = requests.find((request) => request.method === "session/new");
-    const appended = openReq?.params?._meta?.antigravity?.systemPrompt?.append;
-    expect(typeof appended).toBe("string");
-    expect(appended).toContain("ask_question");
-    expect(appended).toContain("no preceding assistant text");
-    expect(appended).toContain("trailing colon");
   } finally {
     await connection.close();
   }

@@ -2,19 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
-import {
-  openDaemonDatabase,
-  type DaemonDatabase,
-  type ReadSql,
-  type WriteSql,
-} from "../../database/index.js";
+import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import {
   FIND_SUBMITTED_PROMPT_RECORD_SQL,
   SqliteTimelineBackend,
-  timelineSchema,
 } from "./internal/sqlite-backend.js";
-import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
 import {
@@ -512,159 +505,6 @@ describe("SQLite timeline reads", () => {
     expect(database.rowsRead).toBeLessThan(5);
     await timeline.close();
     database.close();
-  });
-
-  it("folds interleaved turns sharing a tool callId per turnId and scopes retirements by turnId", async () => {
-    const database = openTestTimelineDatabase();
-    const backend = new SqliteTimelineBackend(database);
-    const timeline = new AgentTimeline(backend);
-    await timeline.create(scope, { epoch: "e" });
-
-    await timeline.append(scope, [
-      entry(tool("call_1", "running", "a1"), { turnId: "turn-a" }),
-      entry(tool("call_1", "completed", "b1"), { turnId: "turn-b" }),
-      entry(tool("call_1", "completed", "a2"), { turnId: "turn-a" }),
-    ]);
-
-    const rows = await timeline.readRows(scope);
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({
-      turnId: "turn-a",
-      item: { status: "completed", detail: { label: "a2" } },
-    });
-    expect(rows[1]).toMatchObject({
-      turnId: "turn-b",
-      item: { status: "completed", detail: { label: "b1" } },
-    });
-
-    backend.retire(scope, { retireFromSeq: rows[1]!.seqStart, selectChildren: () => [] });
-
-    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-b" }))).toBe(
-      true,
-    );
-    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-a" }))).toBe(
-      false,
-    );
-    expect(backend.isRetired(scope, entry(tool("call_1", "completed"), { turnId: "turn-c" }))).toBe(
-      false,
-    );
-
-    await timeline.close();
-    database.close();
-  });
-
-  it.each(["upstream", "scoped", "mixed"])("migrates %s V2 tool identities", (encoding) => {
-    const file = nextTestDatabasePath();
-    const writer = openDaemonDatabase({
-      path: file,
-      modules: [{ ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 2) }],
-      logger: createTestLogger(),
-    });
-    const backend = new SqliteTimelineBackend(writer);
-    backend.create(scope, { epoch: "e" });
-    backend.append(scope, [
-      entry(tool("live", "running"), { turnId: "active" }),
-      entry(tool("retired", "running"), { turnId: "old" }),
-    ]);
-    backend.retire(scope, { retireFromSeq: 2, selectChildren: () => [] });
-    if (encoding !== "scoped") {
-      // Encode the keys exactly as the upstream V2 writer did.
-      writer.write((sql) => {
-        sql.run("UPDATE timeline_rows SET identity = json_extract(row, '$.item.callId')");
-        if (encoding === "upstream")
-          sql.run("DELETE FROM timeline_retired_keys WHERE kind != 'turn'");
-        sql.run("INSERT INTO timeline_retired_keys VALUES (1, 'identity', 'retired')");
-      });
-    }
-    writer.close();
-
-    const database = openTestTimelineDatabase(file);
-    const migrated = new SqliteTimelineBackend(database);
-    expect(migrated.isRetired(scope, entry(tool("retired", "completed")))).toBe(true);
-    expect(migrated.isRetired(scope, entry(tool("retired", "completed"), { turnId: "new" }))).toBe(
-      false,
-    );
-    migrated.append(scope, [entry(tool("live", "completed"), { turnId: "active" })]);
-    expect(migrated.readRows(scope)).toMatchObject([
-      { item: { status: "completed" }, turnId: "active" },
-    ]);
-    const snapshot = dumpTables(database);
-    database.write((sql) => timelineSchema.migrations[2]!.up(sql));
-    expect(dumpTables(database)).toEqual(snapshot);
-    database.close();
-    expect(dumpTables(openTestTimelineDatabase(file))).toEqual(snapshot);
-  });
-
-  it.each([2, 3])(
-    "restores a live tool row lost to call ID reuse when upgrading from V%i",
-    (version) => {
-      const file = nextTestDatabasePath();
-      const v2Schema = { ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 2) };
-      const v3Schema = { ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 3) };
-      const logger = createTestLogger();
-      const writer = openDaemonDatabase({ path: file, modules: [v2Schema], logger });
-      const backend = new SqliteTimelineBackend(writer);
-      backend.create(scope, { epoch: "e" });
-      backend.append(scope, [
-        entry(tool("shared", "running", "a1"), { turnId: "turn-a" }),
-        entry(tool("shared", "completed", "b1"), { turnId: "turn-b" }),
-        entry(tool("shared", "running"), { turnId: "retired" }),
-      ]);
-      backend.retire(scope, { retireFromSeq: 3, selectChildren: () => [] });
-      writer.write((sql) => {
-        sql.run("UPDATE timeline_rows SET identity = 'shared', identity_live = (seq_start = 2)");
-      });
-      writer.close();
-      if (version === 3) openDaemonDatabase({ path: file, modules: [v3Schema], logger }).close();
-
-      const database = openTestTimelineDatabase(file);
-      const migrated = new SqliteTimelineBackend(database);
-      migrated.append(scope, [entry(tool("shared", "completed", "a2"), { turnId: "turn-a" })]);
-      expect(migrated.readRows(scope)).toMatchObject([
-        { seqStart: 1, turnId: "turn-a", item: { status: "completed", detail: { label: "a2" } } },
-        { seqStart: 2, turnId: "turn-b", item: { status: "completed", detail: { label: "b1" } } },
-      ]);
-      expect(
-        database.read((sql) =>
-          sql.get("SELECT identity_live FROM timeline_rows WHERE retired_by IS NOT NULL"),
-        ),
-      ).toEqual({ identity_live: 0 });
-      expect(
-        database.read((sql) =>
-          sql.get(
-            "SELECT version, min_reader_version FROM schema_versions WHERE module = 'timeline'",
-          ),
-        ),
-      ).toEqual({ version: 4, min_reader_version: 3 });
-      const snapshot = dumpTables(database);
-      database.write((sql) => timelineSchema.migrations[3]!.up(sql));
-      expect(dumpTables(database)).toEqual(snapshot);
-      database.close();
-
-      const v3Reader = openDaemonDatabase({ path: file, modules: [v3Schema], logger });
-      expect(dumpTables(v3Reader)).toEqual(snapshot);
-      v3Reader.close();
-    },
-  );
-
-  it.each([
-    ["memory", () => new MemoryTimelineBackend()],
-    ["sqlite", () => new SqliteTimelineBackend(openTestTimelineDatabase())],
-  ] as const)("drops an unscoped late tool update after rewind in %s", async (_name, create) => {
-    const backend = create();
-    const timeline = new AgentTimeline(backend);
-    await timeline.create(scope, { epoch: "e" });
-    await timeline.append(scope, [entry(tool("call", "running"), { turnId: "old" })]);
-    backend.retire(scope, { retireFromSeq: 1, selectChildren: () => [] });
-    expect(await timeline.ingest(scope, entry(tool("call", "completed")))).toEqual({
-      kind: "dropped",
-    });
-    expect(await timeline.readRows(scope)).toEqual([]);
-    await timeline.append(scope, [entry(tool("call", "running"), { turnId: "new" })]);
-    expect(await timeline.readRows(scope)).toMatchObject([
-      { turnId: "new", item: { status: "running" } },
-    ]);
-    await timeline.close();
   });
 
   it("uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL", () => {

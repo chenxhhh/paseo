@@ -1,4 +1,3 @@
-import { sendIfAlive } from "../window/send-if-alive.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildSshArgs,
@@ -229,19 +228,6 @@ describe("local transport session lifecycle", () => {
     expect(endpoint.close).toHaveBeenCalledTimes(1);
     expect(createWebSocket).not.toHaveBeenCalled();
     expect(events).toEqual([]);
-  });
-
-  it("skips unavailable renderers and sends only to the target window", () => {
-    const send = vi.fn();
-    const live = { isDestroyed: () => false, isCrashed: () => false, mainFrame: {}, send };
-    const channel = "paseo:event:local-daemon-transport-event";
-    const payload: TransportEventPayload = { sessionId: "s-1", kind: "open" };
-    sendIfAlive({ ...live, isDestroyed: () => true }, channel, payload);
-    sendIfAlive({ ...live, isCrashed: () => true }, channel, payload);
-    sendIfAlive({ ...live, mainFrame: null }, channel, payload);
-    expect(send).not.toHaveBeenCalled();
-    sendIfAlive(live, channel, payload);
-    expect(send).toHaveBeenCalledExactlyOnceWith(channel, payload);
   });
 
   it("refreshes a rotated Windows owner pipe from paseo.pid on reconnect without falling back to TCP", async () => {

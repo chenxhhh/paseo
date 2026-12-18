@@ -97,7 +97,7 @@ const SidebarLabelFilterSchema = z.object({
 const SidebarViewPersistedStateSchema = z.object({
   workspaceSort: z.enum(SIDEBAR_SORTS).optional(),
   showBackground: z.boolean().optional(),
-  groupMode: PersistedSidebarGroupModeSchema.optional().catch(undefined),
+  groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
   hostFilter: z.string().nullable().optional(),
   projectFilters: z.array(z.string()).optional(),

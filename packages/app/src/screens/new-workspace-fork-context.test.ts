@@ -25,52 +25,6 @@ describe("remapDraftCwdToWorkspace", () => {
       }),
     ).toBe("/worktrees/fork");
   });
-
-  it("remaps project source root to an existing worktree directory", () => {
-    expect(
-      remapDraftCwdToWorkspace({
-        cwd: "D:\\UGit\\jevgamer",
-        sourceDirectory: "D:\\UGit\\jevgamer",
-        workspaceDirectory: "C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a",
-      }),
-    ).toBe("C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a");
-  });
-
-  it("preserves a path that is already inside the target workspace directory", () => {
-    expect(
-      remapDraftCwdToWorkspace({
-        cwd: "C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a\\packages\\web",
-        sourceDirectory: "D:\\UGit\\jevgamer",
-        workspaceDirectory: "C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a",
-      }),
-    ).toBe("C:\\Users\\user\\.paseo\\worktrees\\3u5hm9fz\\web-runtime-mode-a\\packages\\web");
-  });
-
-  it("keeps the leading slash for a draft already under a root workspace", () => {
-    expect(remapDraftCwdToWorkspace({ cwd: "/packages/app", workspaceDirectory: "/" })).toBe(
-      "/packages/app",
-    );
-  });
-
-  it("compares Windows network shares without changing the case of the suffix", () => {
-    expect(
-      remapDraftCwdToWorkspace({
-        cwd: "\\\\HOST\\Share\\Repo\\src\\Docs",
-        sourceDirectory: "\\\\host\\share\\repo",
-        workspaceDirectory: "D:\\fork",
-      }),
-    ).toBe("D:\\fork\\src\\Docs");
-  });
-
-  it("returns cwd unchanged when workspaceDirectory is blank", () => {
-    expect(
-      remapDraftCwdToWorkspace({
-        cwd: "/repo/packages/app",
-        sourceDirectory: "/repo",
-        workspaceDirectory: "   ",
-      }),
-    ).toBe("/repo/packages/app");
-  });
 });
 
 describe("getWorkspaceNamingAttachments", () => {

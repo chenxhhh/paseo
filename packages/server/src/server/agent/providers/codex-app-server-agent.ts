@@ -1,3 +1,4 @@
+import { codexUpdateEnv } from "./codex-update-home.js";
 import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
@@ -2904,6 +2905,15 @@ const CodexEventThreadRolledBackNotificationSchema = z
   })
   .passthrough();
 
+// Codex serializes unit variants as strings and data-bearing variants as
+// single-key objects. Only the variant name belongs in the public error code.
+function codexTurnErrorCode(info: unknown): string | undefined {
+  if (typeof info === "string") return info || undefined;
+  if (!isRecord(info)) return undefined;
+  const keys = Object.keys(info);
+  return keys.length === 1 ? keys[0] : undefined;
+}
+
 type ParsedCodexNotification =
   | { kind: "thread_started"; threadId: string }
   | { kind: "turn_started"; turnId: string; threadId: string | null }
@@ -2911,6 +2921,7 @@ type ParsedCodexNotification =
       kind: "turn_completed";
       status: string;
       errorMessage: string | null;
+      errorCode?: string;
       threadId: string | null;
     }
   | {
@@ -3098,6 +3109,7 @@ const CodexNotificationSchema = z.union([
         kind: "turn_completed",
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
+        errorCode: codexTurnErrorCode(params.turn.error?.codexErrorInfo),
         threadId: params.threadId ?? null,
       }),
     ),
@@ -7559,7 +7571,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
-      this.emitEvent({ type: "turn_failed", provider: CODEX_PROVIDER, error });
+      this.emitEvent({
+        type: "turn_failed",
+        provider: CODEX_PROVIDER,
+        error,
+        ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
+      });
     } else if (parsed.status === "interrupted") {
       this.finishInterruptedTurn();
       return;
@@ -8836,7 +8853,7 @@ export class CodexAppServerAgentClient implements AgentClient {
         {
           command: command.command,
           args: command.args,
-          env,
+          env: codexUpdateEnv(env, await resolveExecutablePath(command.executable)),
           wrappedFlag: "--codex",
           isWrappedVersionOutput: isWrappedCodexVersionOutput,
           successMessage: updatedForNewAgents("Codex"),
@@ -8986,6 +9003,13 @@ export class CodexAppServerAgentClient implements AgentClient {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
     const args = [...launchPrefix.args, "app-server"];
+    if (options.agentId) {
+      // Codex shell inheritance can filter the caller ID out of tool subprocesses.
+      args.push(
+        "-c",
+        `shell_environment_policy.set.PASEO_AGENT_ID=${JSON.stringify(options.agentId)}`,
+      );
+    }
     if (options.goalsEnabled) {
       args.push("--enable", "goals");
     }
@@ -9041,15 +9065,10 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
-    if (options?.persistSession === false) {
-      this.logger.debug(
-        "Codex app-server does not expose an ephemeral-session option; persistSession=false is currently a no-op",
-      );
-      // TODO: Honor persistSession=false if app-server adds support, or route
-      // utility generations through `codex exec --ephemeral` in a larger change.
-    }
+    const ephemeral = options?.persistSession === false;
     const sessionConfig: AgentSessionConfig = { ...config, provider: CODEX_PROVIDER };
-    const goalsEnabled = await this.resolveGoalsEnabled();
+    // Codex stores goals against saved threads.
+    const goalsEnabled = !ephemeral && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = await this.resolveAutoReviewEnabled();
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
     const spawn = await this.prepareAppServerSpawn({
@@ -9067,7 +9086,7 @@ export class CodexAppServerAgentClient implements AgentClient {
         ...this.sessionDeps(launchContext?.env),
         environment,
       },
-      options?.persistSession === false,
+      ephemeral,
       goalsEnabled,
       autoReviewEnabled,
       launchContext?.agentId,

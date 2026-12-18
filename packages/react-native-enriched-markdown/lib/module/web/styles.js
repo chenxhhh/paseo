@@ -475,9 +475,7 @@ function tableHeaderCellStyle(style, align) {
     fontWeight: 'bold',
     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
     border: `${table.borderWidth}px solid ${table.borderColor}`,
-    textAlign: resolveColumnAlign(align),
-    minWidth: 68,
-    overflowWrap: 'break-word'
+    textAlign: resolveColumnAlign(align)
   };
 }
 function tableCellStyle(style, align) {
@@ -485,9 +483,7 @@ function tableCellStyle(style, align) {
   return {
     padding: `${table.cellPaddingVertical}px ${table.cellPaddingHorizontal}px`,
     border: `${table.borderWidth}px solid ${table.borderColor}`,
-    textAlign: resolveColumnAlign(align),
-    minWidth: 68,
-    overflowWrap: 'break-word'
+    textAlign: resolveColumnAlign(align)
   };
 }
 export const parseErrorFallbackStyle = {
@@ -502,6 +498,10 @@ export function buildStyles(style) {
   const result = {
     paragraph: paragraphStyle(style),
     paragraphInBlockquote: paragraphInBlockquoteStyle(style),
+    paragraphInListItem: {
+      margin: 0,
+      marginTop: Math.max(0, style.list.itemSpacing)
+    },
     h1: headingStyle(style, '1'),
     h2: headingStyle(style, '2'),
     h3: headingStyle(style, '3'),

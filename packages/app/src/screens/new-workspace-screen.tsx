@@ -151,7 +151,6 @@ import {
   useIsSlotSubmissionInFlight,
 } from "./new-workspace/in-flight-submissions";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
-import { buildWorkspaceDraftAgentConfig } from "./workspace/workspace-draft-agent-config";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -372,18 +371,6 @@ function buildWorkspaceDraftSetupFromComposer(input: {
   };
 }
 
-function resolveDraftCwd(
-  fork: PendingWorkspaceDraftSetup | null | undefined,
-  workspaceDirectory: string,
-): string {
-  if (!fork) return workspaceDirectory;
-  return remapDraftCwdToWorkspace({
-    cwd: fork.setup.cwd,
-    sourceDirectory: fork.sourceDirectory,
-    workspaceDirectory,
-  });
-}
-
 function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
   forkDraftSetup: PendingWorkspaceDraftSetup | null | undefined;
   workspaceDirectory: string;
@@ -394,7 +381,11 @@ function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
     return undefined;
   }
   return buildWorkspaceDraftSetupFromComposer({
-    cwd: resolveDraftCwd(input.forkDraftSetup, input.workspaceDirectory),
+    cwd: remapDraftCwdToWorkspace({
+      cwd: input.forkDraftSetup.setup.cwd,
+      sourceDirectory: input.forkDraftSetup.sourceDirectory,
+      workspaceDirectory: input.workspaceDirectory,
+    }),
     provider: input.provider,
     composerState: input.composerState,
   });
@@ -454,15 +445,17 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   let navigated = false;
   const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
-    config: buildWorkspaceDraftAgentConfig({
+    config: {
       provider,
-      cwd: resolveDraftCwd(input.forkDraftSetup, cwd),
+      cwd,
       modeId: composerState.effectiveModeId || undefined,
       model: composerState.effectiveModelId || undefined,
       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
       providerOptions: composerState.providerOptions,
-      systemPrompt: composerState.selectedSystemPrompt || undefined,
-    }),
+      ...(composerState.selectedSystemPrompt
+        ? { systemPrompt: composerState.selectedSystemPrompt }
+        : {}),
+    },
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     initialPrompt: text,
     clientMessageId: `${input.draftId}:initial-message`,

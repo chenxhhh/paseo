@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
@@ -13,7 +14,6 @@ import {
   foldTimelineRow,
   mergeAssistantEntries,
   selectProjectedEntriesAfter,
-  timelineProjectionIdentityKey,
   type ProjectedTimelinePageOptions,
   type ProjectedTimelinePageSelection,
   type ProjectedTimelineRow,
@@ -24,6 +24,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   RetiredChildSelector,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
@@ -135,68 +136,12 @@ ALTER TABLE timeline_scopes ADD COLUMN provider_switch TEXT;
 ALTER TABLE timeline_scopes ADD COLUMN active_segment_start_seq INTEGER NOT NULL DEFAULT 0;
 `;
 
-// V2 databases can contain either callId or callId + NUL + turnId. Derive the
-// scoped keys from the stored rows so reopening a database already using them
-// leaves its keys intact. Retain the legacy key as the unscoped fallback.
-const SCHEMA_V3 = `
-UPDATE timeline_rows
-SET identity = identity || char(0) || coalesce(turn_id, '')
-WHERE item_type = 'tool_call' AND identity = json_extract(row, '$.item.callId');
-
-WITH duplicate_live_rows AS (
-  SELECT scope_id, seq_start, row_number() OVER (
-    PARTITION BY scope_id, identity ORDER BY seq_end DESC, seq_start DESC
-  ) AS rank
-  FROM timeline_rows WHERE identity_live = 1 AND item_type = 'tool_call'
-)
-UPDATE timeline_rows SET identity_live = 0
-WHERE (scope_id, seq_start) IN (
-  SELECT scope_id, seq_start FROM duplicate_live_rows WHERE rank > 1
-);
-
-INSERT OR IGNORE INTO timeline_retired_keys (scope_id, kind, key)
-SELECT r.scope_id, 'identity', r.identity
-FROM timeline_retired_keys AS k
-JOIN timeline_rows AS r ON r.scope_id = k.scope_id AND r.item_type = 'tool_call'
-  AND json_extract(r.row, '$.item.callId') = k.key
-JOIN timeline_scopes AS s ON s.id = r.scope_id
-WHERE k.kind = 'identity' AND instr(k.key, char(0)) = 0
-  AND r.retired_by > s.active_segment_start_seq;
-
-INSERT OR IGNORE INTO timeline_retired_keys (scope_id, kind, key)
-SELECT scope_id, 'identity_unscoped', key FROM timeline_retired_keys
-WHERE kind = 'identity' AND instr(key, char(0)) = 0;
-
-DELETE FROM timeline_retired_keys WHERE kind = 'identity' AND instr(key, char(0)) = 0;
-`;
-
-// V2 could clear the live bit for a call reused by a different turn. V3 split
-// their keys but left the bit cleared. Only the current provider segment owns
-// live tool identities, and rewound rows must stay retired.
-const SCHEMA_V4 = `
-WITH ranked_tool_rows AS (
-  SELECT r.scope_id, r.seq_start, row_number() OVER (
-    PARTITION BY r.scope_id, r.identity ORDER BY r.seq_end DESC, r.seq_start DESC
-  ) AS rank
-  FROM timeline_rows AS r
-  JOIN timeline_scopes AS s ON s.id = r.scope_id
-  WHERE r.item_type = 'tool_call' AND r.identity IS NOT NULL
-    AND r.retired_by IS NULL AND r.seq_start >= s.active_segment_start_seq
-)
-UPDATE timeline_rows AS r SET identity_live = (ranked.rank = 1)
-FROM ranked_tool_rows AS ranked
-WHERE r.scope_id = ranked.scope_id AND r.seq_start = ranked.seq_start
-  AND r.identity_live != (ranked.rank = 1);
-`;
-
 /** The timeline store's schema in the daemon database. */
 export const timelineSchema: SchemaModule = {
   name: "timeline",
   migrations: [
     { up: (sql) => sql.exec(SCHEMA_V1) },
     { breaking: true, up: (sql) => sql.exec(SCHEMA_V2) },
-    { breaking: true, up: (sql) => sql.exec(SCHEMA_V3) },
-    { up: (sql) => sql.exec(SCHEMA_V4) },
   ],
 };
 
@@ -302,14 +247,9 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       if (entry.turnId !== undefined && hasRetiredKey(sql, id, "turn", entry.turnId)) return true;
-      const identity = timelineProjectionIdentityKey(entry);
+      const identity = timelineItemIdentity(entry.item);
       if (identity === null || findIdentityRow(sql, id, identity)) return false;
-      if (hasRetiredKey(sql, id, "identity", identity)) return true;
-      return (
-        entry.turnId === undefined &&
-        entry.item.type === "tool_call" &&
-        hasRetiredKey(sql, id, "identity_unscoped", entry.item.callId)
-      );
+      return hasRetiredKey(sql, id, "identity", identity);
     });
   }
 
@@ -399,11 +339,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       );
       for (const row of retiredRows) {
         if (row.item.type === "tool_call") {
-          const retiredIdentity = timelineProjectionIdentityKey(row);
-          if (retiredIdentity !== null) {
-            addRetiredKey(sql, record.id, "identity", retiredIdentity);
-          }
-          addRetiredKey(sql, record.id, "identity_unscoped", row.item.callId);
+          addRetiredKey(sql, record.id, "identity", row.item.callId);
         }
         if (
           row.turnId !== undefined &&
@@ -476,6 +412,26 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         JSON.stringify(descriptor),
         record.id,
       );
+    });
+  }
+
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): T {
+    return this.database.write((sql) => {
+      const { updates, result } = update(
+        listChildren(sql, agentId).filter((child) => !child.retired),
+      );
+      for (const entry of updates) {
+        sql.run(
+          "UPDATE timeline_scopes SET descriptor = ? WHERE agent_id = ? AND subagent_id = ? AND child_retired = 0",
+          JSON.stringify(entry.descriptor),
+          agentId,
+          entry.subagentId,
+        );
+      }
+      return result;
     });
   }
 
@@ -701,7 +657,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
   )!.id;
   const liveIdentityAt = new Map<string, number>();
   for (const row of rows) {
-    const identity = timelineProjectionIdentityKey(row);
+    const identity = timelineItemIdentity(row.item);
     if (identity !== null) {
       if (row.item.type === "tool_call" && row.seqStart <= activeSegmentStartSeq) continue;
       liveIdentityAt.set(identity, row.seqStart);
@@ -709,7 +665,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
   }
   const ranges: (TimelineSeqRange & { rowSeqStart: number })[] = [];
   for (const row of rows) {
-    const identity = timelineProjectionIdentityKey(row);
+    const identity = timelineItemIdentity(row.item);
     insertRow(sql, record.id, row, {
       spanStart: record.active_max_seq_end < row.seqStart,
       identityLive: identity !== null && liveIdentityAt.get(identity) === row.seqStart,
@@ -728,7 +684,7 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
 
 /** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */
 function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow): void {
-  const identity = timelineProjectionIdentityKey(row);
+  const identity = timelineItemIdentity(row.item);
   const identityRecord = identity === null ? undefined : findIdentityRow(sql, record.id, identity);
   if (identityRecord) {
     const fold = foldTimelineRow({
@@ -906,7 +862,7 @@ function insertRow(
     row.seqStart,
     row.seqEnd,
     flags.spanStart ? 1 : 0,
-    timelineProjectionIdentityKey(row),
+    timelineItemIdentity(row.item),
     flags.identityLive ? 1 : 0,
     row.turnId ?? null,
     isTimelineTurnTrigger(row.item) ? 1 : 0,

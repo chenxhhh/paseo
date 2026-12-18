@@ -9,15 +9,13 @@ export function buildWorkspaceDraftAgentConfig(input: {
   providerOptions?: Record<string, unknown>;
   systemPrompt?: string;
 }): AgentSessionConfig {
-  const hasProviderOptions =
-    input.providerOptions !== undefined && Object.keys(input.providerOptions).length > 0;
   return {
     provider: input.provider,
     cwd: input.cwd,
     ...(input.modeId ? { modeId: input.modeId } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-    ...(hasProviderOptions ? { providerOptions: input.providerOptions } : {}),
+    ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
   };
 }

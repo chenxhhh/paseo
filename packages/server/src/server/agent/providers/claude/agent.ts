@@ -2762,14 +2762,6 @@ class ClaudeContextUsageState {
   }
 }
 
-function findMissingResumedConversation(
-  line: string,
-  expectedSessionId: string | null,
-): string | null {
-  const match = line.match(/No conversation found with session ID:\s*(.+)$/);
-  return match && match[1]?.trim() === expectedSessionId ? match[0] : null;
-}
-
 class ClaudeAgentSession implements AgentSession {
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
@@ -2906,6 +2898,7 @@ class ClaudeAgentSession implements AgentSession {
    * limit", "API Error: 529 ..."), held back until the result says whether the turn failed: a
    * failed turn shows the same text as its error, so showing both would repeat it.
    */
+  private pendingErrorCode?: { turnId: string; code: string };
   private withheldErrorReply: AgentTimelineItem[] = [];
   private readonly contextUsage: ClaudeContextUsageState;
   private userMessageIds: string[] = [];
@@ -4446,6 +4439,7 @@ class ClaudeAgentSession implements AgentSession {
       this.dispatchEvents([{ type: "background_work", provider: "claude", items: null }]);
       // A fresh Claude process has no turn of its own in flight.
       this.mainTurnInFlight = false;
+      this.clearRecentStderr();
       this.resultMeter.queryStarted();
       query = claudeQuery(
         { prompt: input.iterable, options: built.options },
@@ -4733,12 +4727,7 @@ class ClaudeAgentSession implements AgentSession {
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
         this.captureStderr(data);
-        const trimmed = data.trim();
-        if (trimmed.startsWith("[claude-code:unrecognized_model]")) {
-          this.logger.debug({ stderr: trimmed }, "Claude Agent SDK stderr");
-          return;
-        }
-        this.logger.error({ stderr: trimmed }, "Claude Agent SDK stderr");
+        this.logger.error({ stderr: data.trim() }, "Claude Agent SDK stderr");
       },
       // Required for provider-level /rewind support.
       enableFileCheckpointing: true,
@@ -5030,14 +5019,62 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = normalizeClaudeSdkErrorMessage(errorMessage).trim() || "Claude run failed";
     const exitCodeMatch = normalized.match(/\bcode\s+(\d+)\b/i);
     const code = exitCodeMatch ? exitCodeMatch[1] : undefined;
-    const diagnostic = this.getRecentStderrDiagnostic();
+    const rawDiagnostic = this.getRecentStderrDiagnostic();
+    const formatted = this.formatTurnFailedContent(normalized, rawDiagnostic);
+    if (formatted.matchedMissingSession) {
+      this.clearRecentStderr();
+    }
     return {
       type: "turn_failed",
       provider: "claude",
-      error: normalized,
+      error: formatted.error,
       ...(code ? { code } : {}),
-      ...(diagnostic ? { diagnostic } : {}),
+      ...(formatted.diagnostic ? { diagnostic: formatted.diagnostic } : {}),
     };
+  }
+
+  private formatTurnFailedContent(
+    normalized: string,
+    diagnostic: string | undefined,
+  ): { error: string; diagnostic: string | undefined; matchedMissingSession: boolean } {
+    const errorLine = this.readMissingResumedConversationLine(normalized);
+    if (errorLine !== null) {
+      const cleanedDiagnostic = diagnostic
+        ? this.stripMissingResumedConversationLine(diagnostic, errorLine)
+        : undefined;
+      return {
+        error: `${normalized}${this.formatMissingResumedConversationSuffix()}`,
+        diagnostic: cleanedDiagnostic,
+        matchedMissingSession: true,
+      };
+    }
+
+    if (!diagnostic) {
+      return { error: normalized, diagnostic: undefined, matchedMissingSession: false };
+    }
+
+    const stderrLine = this.readMissingResumedConversationLine(diagnostic);
+    if (stderrLine === null) {
+      return { error: normalized, diagnostic, matchedMissingSession: false };
+    }
+
+    return {
+      error: `${stderrLine}${this.formatMissingResumedConversationSuffix()}`,
+      diagnostic: this.stripMissingResumedConversationLine(diagnostic, stderrLine),
+      matchedMissingSession: true,
+    };
+  }
+
+  private stripMissingResumedConversationLine(
+    diagnostic: string,
+    matchedLine: string,
+  ): string | undefined {
+    const remaining = diagnostic
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== matchedLine)
+      .join("\n")
+      .trim();
+    return remaining || undefined;
   }
 
   private captureStderr(data: string): void {
@@ -5269,15 +5306,6 @@ class ClaudeAgentSession implements AgentSession {
     // Drop the dead handles so the next write spawns a fresh process instead of
     // failing against a dead transport forever.
     this.detachQuery();
-    if (this.hasMissingResumedConversationError(this.getRecentStderrDiagnostic())) {
-      this.logger.warn(
-        { agentId: this.agentId, claudeSessionId: this.claudeSessionId },
-        "Claude resumed session no longer exists on idle runtime exit; invalidating persisted session",
-      );
-      this.invalidateMissingResumedSession();
-      this.failRunningRuntimeTasks();
-      return;
-    }
     // The failure goes first: an idle agent whose background work just ended
     // otherwise reads as settled to anyone waiting for it to finish.
     this.dispatchEvents([
@@ -5569,6 +5597,31 @@ class ClaudeAgentSession implements AgentSession {
     this.dispatchEvents(events);
   }
 
+  // Claude reports the reason before the result. A retry can still recover.
+  private trackTurnError(
+    message: SDKMessage,
+    turnId: string | null,
+    events: AgentStreamEvent[],
+  ): void {
+    if (message.type === "result") {
+      const pending = this.pendingErrorCode;
+      this.pendingErrorCode = undefined;
+      const failure = events.find((event) => event.type === "turn_failed");
+      if (failure && pending && pending.turnId === turnId) failure.code ??= pending.code;
+    } else if (
+      turnId &&
+      message.type === "rate_limit_event" &&
+      message.rate_limit_info.status === "rejected"
+    ) {
+      this.pendingErrorCode = { turnId, code: "rate_limit" };
+    } else if (message.type === "assistant" || message.type === "user") {
+      this.pendingErrorCode =
+        turnId && message.type === "assistant" && message.error
+          ? { turnId, code: message.error }
+          : undefined;
+    }
+  }
+
   private async buildPumpedMessageEvents(
     message: SDKMessage,
     messageIdHint: string | null,
@@ -5603,6 +5656,7 @@ class ClaudeAgentSession implements AgentSession {
           );
 
     if (!readClaudeParentToolUseId(message)) {
+      this.trackTurnError(message, turnId, messageEvents);
       if (message.type === "assistant" && message.error) {
         this.withheldErrorReply.push(...assistantTimelineEvents.map((event) => event.item));
         return messageEvents;
@@ -5629,9 +5683,11 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
 
+    const errorSuffix = this.formatMissingResumedConversationSuffix();
+
     this.logger.warn(
       {
-        error: staleResumeError,
+        error: `${staleResumeError}${errorSuffix}`,
       },
       "Claude resumed session no longer exists; invalidating persisted session",
     );
@@ -5659,33 +5715,18 @@ class ClaudeAgentSession implements AgentSession {
     if (this.query === activeQuery) {
       this.detachQuery();
     }
-    this.invalidateMissingResumedSession();
-    this.autonomousTurn = null;
-    this.activeForegroundTurnId = null;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
-    this.syncTurnState("missing resumed conversation");
-    return true;
-  }
-
-  private invalidateMissingResumedSession(): void {
-    this.claudeSessionId = null;
-    this.pendingFreshSessionId = null;
     this.persistence = null;
     this.persistedHistory = [];
     this.persistedProviderSubagentEvents = [];
     this.historyPending = false;
     this.cachedRuntimeInfo = null;
     this.queryRestartNeeded = false;
-  }
-
-  private hasMissingResumedConversationError(text: string | undefined): boolean {
-    if (!text || !this.claudeSessionId) {
-      return false;
-    }
-    return text
-      .split(/\r?\n/)
-      .some((line) => findMissingResumedConversation(line, this.claudeSessionId));
+    this.autonomousTurn = null;
+    this.activeForegroundTurnId = null;
+    this.activeForegroundQuery = null;
+    this.activeForegroundInput = null;
+    this.syncTurnState("missing resumed conversation");
+    return true;
   }
 
   /**
@@ -6491,6 +6532,19 @@ class ClaudeAgentSession implements AgentSession {
     return changed;
   }
 
+  private readMissingResumedConversationLine(text: string): string | null {
+    if (!this.claudeSessionId) {
+      return null;
+    }
+    const match = text.match(/(?:^|:\s*|\n)(No conversation found with session ID:\s*([^\r\n;]+))/);
+    return match?.[2]?.trim() === this.claudeSessionId ? (match[1]?.trim() ?? null) : null;
+  }
+
+  private formatMissingResumedConversationSuffix(): string {
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    return configDir ? ` (Claude config dir: ${configDir})` : "";
+  }
+
   private readMissingResumedConversationError(message: SDKMessage): string | null {
     if (message.type !== "result" || message.subtype !== "error_during_execution") {
       return null;
@@ -6503,7 +6557,10 @@ class ClaudeAgentSession implements AgentSession {
       if (typeof entry !== "string") {
         continue;
       }
-      if (findMissingResumedConversation(entry, this.claudeSessionId) === entry) {
+      if (!/^No conversation found with session ID:\s*(.+)$/.test(entry)) {
+        continue;
+      }
+      if (this.readMissingResumedConversationLine(entry) !== null) {
         return entry.trim();
       }
     }

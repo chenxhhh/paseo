@@ -1,4 +1,4 @@
-import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight";
+import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight/themes";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -21,7 +21,6 @@ import {
 import {
   DEFAULT_SIDEBAR_ROW_ITEMS,
   isChecksHiddenByLegacyRowItem,
-  parseSidebarRowItems,
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
 import {
@@ -510,14 +509,12 @@ export function normalizeAppSettings(value: unknown): AppSettings {
     compactToolCalls: _compactToolCalls,
     toolCallDetailLevel: _toolCallDetailLevel,
     uiFontSize: _uiFontSize,
-    sidebarRowItems,
     // Entries arrive untyped from storage; revalidate them instead of trusting the blob.
     quickCommands: rawQuickCommands,
     ...settings
   } = StoredAppSettingsSchema.parse(value);
   return {
     ...settings,
-    sidebarRowItems: parseSidebarRowItems(sidebarRowItems),
     quickCommands: normalizeQuickCommands(rawQuickCommands ?? []),
   };
 }

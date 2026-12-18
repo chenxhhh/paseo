@@ -4,14 +4,6 @@ import {
 } from "../../../../server/src/server/test-utils/owner-request";
 import { escapeRegex } from "./regex";
 
-/** The shared web server can be a static export, a local Metro or a remote Metro. */
-export function getE2EBaseUrl(): URL {
-  const { E2E_BASE_URL, E2E_METRO_PORT } = process.env;
-  if (E2E_BASE_URL) return new URL(E2E_BASE_URL);
-  if (E2E_METRO_PORT) return new URL(`http://localhost:${E2E_METRO_PORT}`);
-  throw new Error("E2E_BASE_URL or E2E_METRO_PORT must be set by globalSetup");
-}
-
 /**
  * Resolves the isolated E2E daemon's port, which Playwright's globalSetup
  * publishes into the environment before any spec runs. Helpers and specs that

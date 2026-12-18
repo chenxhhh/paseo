@@ -202,7 +202,7 @@ function collapseByIdentity(entries: readonly WorkingEntry[]): WorkingEntry[] {
   const indexByIdentity = new Map<string, number>();
 
   for (const entry of entries) {
-    const identity = timelineProjectionIdentityKey(entry);
+    const identity = timelineItemIdentity(entry.item);
     if (identity === null) {
       output.push(entry);
       continue;
@@ -380,7 +380,7 @@ export type TimelineRowFold =
 
 export function foldTimelineRow(input: {
   row: AgentTimelineRow;
-  /** The row the projection holds for `timelineProjectionIdentityKey(row)`, if any. */
+  /** The row the projection holds for `timelineItemIdentity(row.item)`, if any. */
   identityRow: ProjectedTimelineRow | undefined;
   lastRow: ProjectedTimelineRow | undefined;
 }): TimelineRowFold {
@@ -420,16 +420,6 @@ export function coalesceTimelineRetirements(
   return coalesced;
 }
 
-// A late tool update must merge into its own turn even when another turn reused the call ID.
-// Plugin items intentionally replace across turns. SQLite stores the same keys.
-export function timelineProjectionIdentityKey(
-  row: Pick<AgentTimelineRow, "item" | "turnId">,
-): string | null {
-  const identity = timelineItemIdentity(row.item);
-  if (identity === null) return null;
-  return row.item.type === "tool_call" ? `${identity}\u0000${row.turnId ?? ""}` : identity;
-}
-
 /** Owns projected state; source events are consumed, never retained. */
 export class TimelineProjection {
   private readonly rows: ProjectedTimelineRow[] = [];
@@ -443,7 +433,6 @@ export class TimelineProjection {
   private readonly sourceRanges: { startSeq: number; endSeq: number; rowIndex: number }[] = [];
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
-  private readonly retiredToolCallIds = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
   private activeSegmentStartSeq = 0;
 
@@ -467,7 +456,7 @@ export class TimelineProjection {
   }
 
   private appendProjected(row: AgentTimelineRow): number {
-    const identity = timelineProjectionIdentityKey(row);
+    const identity = timelineItemIdentity(row.item);
     const index = identity === null ? undefined : this.identities.get(identity);
     const fold = foldTimelineRow({
       row,
@@ -540,14 +529,9 @@ export class TimelineProjection {
    */
   isRetired(row: Pick<AgentTimelineRow, "item" | "turnId">): boolean {
     if (row.turnId !== undefined && this.retiredTurnIds.has(row.turnId)) return true;
-    const identity = timelineProjectionIdentityKey(row);
+    const identity = timelineItemIdentity(row.item);
     if (identity === null || this.identities.has(identity)) return false;
-    return (
-      this.retiredIdentities.has(identity) ||
-      (row.turnId === undefined &&
-        row.item.type === "tool_call" &&
-        this.retiredToolCallIds.has(row.item.callId))
-    );
+    return this.retiredIdentities.has(identity);
   }
 
   /**
@@ -562,7 +546,6 @@ export class TimelineProjection {
       }
     }
     this.retiredIdentities.clear();
-    this.retiredToolCallIds.clear();
     this.retiredTurnIds.clear();
   }
 
@@ -582,9 +565,8 @@ export class TimelineProjection {
     );
     for (const row of retired) {
       if (row.item.type === "tool_call") {
-        const identity = timelineProjectionIdentityKey(row);
+        const identity = timelineItemIdentity(row.item);
         if (identity !== null) this.retiredIdentities.add(identity);
-        this.retiredToolCallIds.add(row.item.callId);
       }
       if (row.turnId !== undefined && !activeTurnIds.has(row.turnId)) {
         this.retiredTurnIds.add(row.turnId);

@@ -26,14 +26,9 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import {
-  areEquivalentPaths,
-  createPathEquivalenceMatcher,
-  createRealpathAwarePathMatcher,
-} from "../../../utils/path.js";
+import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
-import { isSameOrDescendantPath } from "../../path-utils.js";
 
 export interface ResolveOrCreateWorkspaceIdInput {
   createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
@@ -209,22 +204,32 @@ export function createWorkspaceProvisioningService(deps: {
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
+    let value: T;
     try {
-      const value = await operation(workspace);
-      const finalCreatedWorkspace = await seedCreatedImportWorkspaceTitle(
-        createdWorkspace,
-        value,
-        options?.resolveTitle,
-      );
-      return {
-        value,
-        createdWorkspace: finalCreatedWorkspace,
-      };
+      value = await operation(workspace);
     } catch (error) {
       if (createdWorkspace) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
+    }
+
+    // The imported agent already references this workspace. A missing title is recoverable.
+    try {
+      return {
+        value,
+        createdWorkspace: await seedCreatedImportWorkspaceTitle(
+          createdWorkspace,
+          value,
+          options?.resolveTitle,
+        ),
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, workspaceId: workspace.workspaceId },
+        "Failed to set workspace title after provider import",
+      );
+      return { value, createdWorkspace };
     }
   }
 
@@ -522,7 +527,6 @@ export function createWorkspaceProvisioningService(deps: {
     const project = await resolveSourceProjectForWorktree({
       sourceCwd,
       projectId: input.projectId,
-      callerWorkspaceId: input.callerWorkspaceId,
       repoRoot,
     });
     const timestamp = new Date().toISOString();
@@ -561,7 +565,6 @@ export function createWorkspaceProvisioningService(deps: {
   async function resolveSourceProjectForWorktree(input: {
     sourceCwd: string;
     projectId?: string;
-    callerWorkspaceId?: string;
     repoRoot: string;
   }): Promise<PersistedProjectRecord> {
     if (input.projectId) {
@@ -576,33 +579,23 @@ export function createWorkspaceProvisioningService(deps: {
     }
 
     const workspaces = await workspaceRegistry.listActive();
-    const matchesSource = createPathEquivalenceMatcher(input.sourceCwd);
-    const matchesRoot = createPathEquivalenceMatcher(input.repoRoot);
-    // Prefer the source directory, then its checkout, then the caller for nested paths.
-    const candidates = [
-      ...workspaces.filter((w) => matchesSource(w.cwd)),
-      ...workspaces.filter((w) => matchesRoot(w.cwd)),
-      ...workspaces.filter((w) => w.worktreeRoot && matchesRoot(w.worktreeRoot)),
-    ];
-    const projectIds = new Set(candidates.map((w) => w.projectId));
-    const caller = workspaces.find((w) => w.workspaceId === input.callerWorkspaceId);
-    if (
-      caller?.projectId &&
-      (isSameOrDescendantPath(caller.cwd, input.sourceCwd) ||
-        isSameOrDescendantPath(input.sourceCwd, caller.cwd))
-    ) {
-      projectIds.add(caller.projectId);
+    const sourceWorkspace =
+      workspaces.find(
+        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.sourceCwd),
+      ) ??
+      workspaces.find(
+        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
+      );
+    if (sourceWorkspace?.projectId === null) {
+      throw new Error(
+        "Cannot create a worktree from a projectless workspace without an explicit projectId",
+      );
     }
-    for (const projectId of projectIds) {
-      if (projectId === null) {
-        throw new Error(
-          "Cannot create a worktree from a projectless workspace without an explicit projectId",
-        );
-      }
+    if (sourceWorkspace?.projectId) {
+      const project = await projectRegistry.get(sourceWorkspace.projectId);
+      if (project) return refreshProjectKind(project);
       // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
-      // Orphaned legacy workspace FKs fall through to the next candidate.
-      const project = await projectRegistry.get(projectId);
-      if (project && !project.archivedAt) return refreshProjectKind(project);
+      // Orphaned legacy workspace FKs fall through to exact-root allocation.
     }
 
     const checkout = await workspaceGitService.getCheckout(input.repoRoot);

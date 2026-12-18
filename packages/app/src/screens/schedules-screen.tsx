@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   useCallback,
   useEffect,
@@ -16,7 +17,6 @@ import { ExternalLink } from "@/components/ui/external-link";
 import { HostFilter } from "@/components/hosts/host-filter";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
 import { ScheduleFormSheet } from "@/components/schedules/schedule-form-sheet";
-import { ScheduleRunsSheet } from "@/components/schedules/schedule-runs-sheet";
 import { SchedulesTable, type ScheduleRowView } from "@/components/schedules/schedules-table";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -48,11 +48,6 @@ type FormState =
   | { mode: "create" }
   | { mode: "edit"; serverId: string; schedule: ScheduleSummary };
 
-const STATUS_FILTER_OPTIONS: { value: ScheduleBucket; label: string; testID: string }[] = [
-  { value: "runnable", label: "Active", testID: "schedules-filter-active" },
-  { value: "ended", label: "Ended", testID: "schedules-filter-ended" },
-];
-
 const EMPTY_SCHEDULES: AggregatedSchedule[] = [];
 
 export function SchedulesScreen(): ReactElement {
@@ -66,6 +61,7 @@ export function SchedulesScreen(): ReactElement {
 }
 
 function SchedulesScreenContent(): ReactElement {
+  const { t } = useTranslation();
   const { loadState, hostWarnings, isError, refetch } = useSchedules();
   const schedules = loadState.status === "loaded" ? loadState.data : EMPTY_SCHEDULES;
   const { agents } = useAggregatedAgents({ includeArchived: true });
@@ -95,9 +91,6 @@ function SchedulesScreenContent(): ReactElement {
   }, [hosts, runtime, runtimeVersion]);
 
   const [form, setForm] = useState<FormState>({ mode: "closed" });
-  const [runSchedule, setRunSchedule] = useState<{ serverId: string; scheduleId: string } | null>(
-    null,
-  );
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [statusFilter, setStatusFilter] = useState<ScheduleBucket>("runnable");
 
@@ -115,11 +108,6 @@ function SchedulesScreenContent(): ReactElement {
     setForm({ mode: "edit", serverId: schedule.serverId, schedule });
   }, []);
   const closeForm = useCallback(() => setForm({ mode: "closed" }), []);
-
-  const openRuns = useCallback((schedule: AggregatedSchedule) => {
-    setRunSchedule({ serverId: schedule.serverId, scheduleId: schedule.id });
-  }, []);
-  const closeRuns = useCallback(() => setRunSchedule(null), []);
 
   const agentsByKey = useMemo(() => {
     const map = new Map<string, ScheduleTargetAgent>();
@@ -148,20 +136,10 @@ function SchedulesScreenContent(): ReactElement {
         agentsByKey,
         projectNameByCwd,
         agentDataLoaded: agentDirReadyHosts.has(schedule.serverId),
+        t,
       }),
     }));
-  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts]);
-
-  const runsSheetRow = runSchedule
-    ? resolvedRows.find(
-        ({ schedule }) =>
-          schedule.serverId === runSchedule.serverId && schedule.id === runSchedule.scheduleId,
-      )
-    : undefined;
-
-  useEffect(() => {
-    if (runSchedule && !runsSheetRow) closeRuns();
-  }, [closeRuns, runSchedule, runsSheetRow]);
+  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts, t]);
 
   const visibleRows = useMemo<ScheduleRowView[]>(() => {
     const singleHost = hosts.length <= 1;
@@ -187,7 +165,7 @@ function SchedulesScreenContent(): ReactElement {
 
   return (
     <View style={styles.container}>
-      <MenuHeader title="Schedules" />
+      <MenuHeader title={t("schedules.title")} />
       <SchedulesScreenBody
         rows={visibleRows}
         loadState={loadState}
@@ -202,7 +180,6 @@ function SchedulesScreenContent(): ReactElement {
         onRetry={refetch}
         onCreate={openCreate}
         onEdit={openEdit}
-        onViewRuns={openRuns}
       />
       <ScheduleFormSheet
         serverId={form.mode === "edit" ? form.serverId : undefined}
@@ -211,7 +188,6 @@ function SchedulesScreenContent(): ReactElement {
         mode={form.mode === "edit" ? "edit" : "create"}
         schedule={form.mode === "edit" ? form.schedule : undefined}
       />
-      <ScheduleRunsSheet row={runsSheetRow} onClose={closeRuns} />
     </View>
   );
 }
@@ -230,7 +206,6 @@ function SchedulesScreenBody({
   onRetry,
   onCreate,
   onEdit,
-  onViewRuns,
 }: {
   rows: ScheduleRowView[];
   loadState: AggregateLoadState<AggregatedSchedule>;
@@ -245,9 +220,16 @@ function SchedulesScreenBody({
   onRetry: () => void;
   onCreate: () => void;
   onEdit: (schedule: AggregatedSchedule) => void;
-  onViewRuns: (schedule: AggregatedSchedule) => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const statusOptions = useMemo<{ value: ScheduleBucket; label: string; testID: string }[]>(
+    () => [
+      { value: "runnable", label: t("schedules.active"), testID: "schedules-filter-active" },
+      { value: "ended", label: t("schedules.ended"), testID: "schedules-filter-ended" },
+    ],
+    [t],
+  );
   const bodyState = resolveSchedulesScreenBodyState({ loadState, showLoadError });
 
   if (bodyState.kind === "loading") {
@@ -261,9 +243,9 @@ function SchedulesScreenBody({
   if (bodyState.kind === "load-error") {
     return (
       <View style={styles.centered}>
-        <Text style={styles.message}>Unable to load schedules</Text>
+        <Text style={styles.message}>{t("schedules.loadFailed")}</Text>
         <Button variant="ghost" onPress={onRetry} testID="schedules-retry">
-          Try again
+          {t("schedules.retry")}
         </Button>
       </View>
     );
@@ -280,9 +262,7 @@ function SchedulesScreenBody({
 
   let schedulesContent: ReactElement;
   if (rows.length > 0) {
-    schedulesContent = (
-      <SchedulesTable rows={rows} onEditSchedule={onEdit} onViewRuns={onViewRuns} />
-    );
+    schedulesContent = <SchedulesTable rows={rows} onEditSchedule={onEdit} />;
   } else if (statusFilter === "ended") {
     schedulesContent = <SchedulesEndedEmptyState />;
   } else {
@@ -318,12 +298,12 @@ function SchedulesScreenBody({
           <SegmentedControl
             value={statusFilter}
             onValueChange={onStatusFilterChange}
-            options={STATUS_FILTER_OPTIONS}
+            options={statusOptions}
             testID="schedules-status-filter"
           />
         </View>
         <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-new">
-          New schedule
+          {t("schedules.new")}
         </Button>
       </View>
       <ScrollView
@@ -347,22 +327,24 @@ function SchedulesEmptyState({
   onCreate: () => void;
   testID?: string;
 }): ReactElement {
+  const { t } = useTranslation();
   return (
     <View style={styles.emptyState} testID={testID}>
       <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
       <View style={styles.emptyTextStack}>
-        <Text style={styles.emptyTitle}>No active schedules</Text>
-        <Text style={styles.emptyDescription}>Schedules run agents on a cadence.</Text>
-        <ExternalLink href="https://paseo.sh/docs/schedules" label="See docs" />
+        <Text style={styles.emptyTitle}>{t("schedules.empty")}</Text>
+        <Text style={styles.emptyDescription}>{t("schedules.emptyHint")}</Text>
+        <ExternalLink href="https://paseo.sh/docs/schedules" label={t("schedules.docs")} />
       </View>
       <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-empty-new">
-        New schedule
+        {t("schedules.new")}
       </Button>
     </View>
   );
 }
 
 function SchedulesEndedEmptyState(): ReactElement {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   return (
     <View
@@ -373,7 +355,7 @@ function SchedulesEndedEmptyState(): ReactElement {
     >
       <View style={styles.endedEmptyState}>
         <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
-        <Text style={styles.emptyTitle}>No ended schedules</Text>
+        <Text style={styles.emptyTitle}>{t("schedules.noEnded")}</Text>
       </View>
     </View>
   );
@@ -384,13 +366,14 @@ function ScheduleHostWarningsBanner({
 }: {
   warnings: ScheduleHostWarning[];
 }): ReactElement {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   return (
     <View style={isCompact ? styles.horizontalGutterCompact : styles.horizontalGutterWide}>
       <View style={styles.errorsBanner} testID="schedules-host-errors">
         {warnings.map((warning) => (
           <Text key={warning.serverId} style={styles.errorsBannerText}>
-            {`${warning.serverName}: ${warning.reason === "connecting" ? "Still connecting" : "Could not load schedules"}`}
+            {`${warning.serverName}: ${warning.reason === "connecting" ? t("schedules.connecting") : t("schedules.hostLoadFailed")}`}
           </Text>
         ))}
       </View>
@@ -424,6 +407,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
     gap: theme.spacing[3],
     paddingTop: theme.spacing[4],
   },

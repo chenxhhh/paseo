@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildWorkspaceDraftAgentConfig } from "./workspace-draft-agent-config";
 
 describe("workspace-draft-agent-config", () => {
-  it("builds chat-only config for workspace draft agents and omits empty providerOptions", () => {
+  it("builds chat-only config for workspace draft agents", () => {
     expect(
       buildWorkspaceDraftAgentConfig({
         provider: "codex",
@@ -10,7 +10,6 @@ describe("workspace-draft-agent-config", () => {
         modeId: "auto",
         model: "gpt-5.4",
         thinkingOptionId: "high",
-        providerOptions: {},
       }),
     ).toEqual({
       provider: "codex",
