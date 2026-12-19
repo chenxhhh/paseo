@@ -1,10 +1,63 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
 import { startStaticWebServer, waitForMetro, warmMetro } from "../e2e/support/global-setup";
+
+const { limitCacheIO } = createRequire(import.meta.url)("../metro-cache.cjs") as {
+  limitCacheIO: (
+    store: {
+      get: () => Promise<string | null>;
+      set: () => Promise<void>;
+    },
+    limit: number,
+  ) => void;
+};
+
+test("Metro cache reads and writes share a limit and release slots on failure", async () => {
+  let active = 0;
+  let peak = 0;
+  async function access() {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+  }
+  let attempts = 0;
+  const store = {
+    async get() {
+      await access();
+      if (++attempts === 1) throw Object.assign(new Error("busy"), { code: "EMFILE" });
+      return "hit";
+    },
+    set: access,
+  };
+  limitCacheIO(store, 2);
+  expect(await Promise.all([store.get(), store.set(), store.get(), store.set()])).toEqual([
+    "hit",
+    undefined,
+    "hit",
+    undefined,
+  ]);
+  expect(peak).toBe(2);
+  expect(attempts).toBe(3);
+});
+
+test("Metro treats exhausted file handles as a cache miss but reports other errors", async () => {
+  const store = {
+    async get() {
+      throw Object.assign(new Error("busy"), { code: "ENFILE" });
+    },
+    async set() {
+      throw new Error("unexpected");
+    },
+  };
+  limitCacheIO(store, 1);
+  await expect(store.set()).rejects.toThrow("unexpected");
+  await expect(store.get()).resolves.toBeNull();
+});
 
 class MetroPort {
   private readonly responses = new Map<string, { status: number; body: string }>();

@@ -60,11 +60,14 @@ const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 // node crawler is the path used when Watchman is absent.
 config.resolver.useWatchman = false;
 
-const escapedAppSrcRoot = appSrcRoot
-  .split(path.sep)
-  .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
-  .join("[\\\\/]");
+const escapePath = (root) =>
+  root
+    .split(path.sep)
+    .map((segment) => segment.replace(/[|\\{}()[\]^$+*?.]/g, "\\$&"))
+    .join("[\\\\/]");
 const pathSeparatorPattern = "[\\\\/]";
+const escapedAppSrcRoot = escapePath(appSrcRoot);
+const workspace = escapePath(path.resolve(projectRoot, "../.."));
 
 config.resolver.extraNodeModules = {
   ...config.resolver.extraNodeModules,
@@ -73,9 +76,23 @@ config.resolver.extraNodeModules = {
   "react/jsx-runtime": path.join(appNodeModulesRoot, "react/jsx-runtime"),
   "react/jsx-dev-runtime": path.join(appNodeModulesRoot, "react/jsx-dev-runtime"),
 };
-config.resolver.blockList = new RegExp(
+const appBlockList = new RegExp(
   `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*)$`,
 );
+
+config.resolver.blockList = [
+  ...[config.resolver.blockList].flat().filter(Boolean),
+  appBlockList,
+  // Anchor at this checkout: the checkout itself can live under .claude/worktrees.
+  new RegExp(
+    String.raw`^${workspace}[\\/](?:packages[\\/][^\\/]+[\\/])?(?:\.dev|\.claude[\\/]worktrees)(?:[\\/]|$)`,
+  ),
+];
+
+if (process.platform === "win32" && customWebPlatform === "electron") {
+  const { limitCacheIO } = require("./metro-cache.cjs");
+  for (const store of config.cacheStores) limitCacheIO(store);
+}
 
 function isLocalModuleImport(moduleName) {
   return (

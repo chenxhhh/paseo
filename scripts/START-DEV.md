@@ -34,6 +34,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-paseo-dev.ps
 
 ## 自愈逻辑（防坑）
 
+Metro 异常退出时，启动器会在原端口重试，保留 Electron 和它管理的 daemon。60 秒内最多重试 3 次，间隔为 1、2、4 秒。最近一次退出的时间、退出码和标准错误末尾保存在 `.dev/metro-last-crash.log`，分享前请检查是否含本地路径或敏感内容。
+
+如果 Metro 恢复后页面仍断开，刷新桌面窗口即可。达到重试上限后，保持桌面端打开，在 `packages/app` 下用 PowerShell 单独启动 Metro，将 8081 换成启动时打印的端口。
+
+```powershell
+$env:PASEO_WEB_PLATFORM = "electron"
+npx expo start --localhost --port 8081
+```
+
 首次 clone 或重建 `node_modules` 后，不需要手动预构建 —— 脚本会自动补齐依赖与内部包 dist，直接启动即可。
 
 ## 注意

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import path from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import {
   createElectronSpawnOptions,
+  metroRestartDelay,
   registerDevRunnerShutdownSignals,
   resolveChildKillTarget,
 } from "./dev-runner-config.mjs";
@@ -37,6 +39,9 @@ const devBuildLabel = execFileSync("git", ["branch", "--show-current"], {
 }).trim();
 
 const children = new Map();
+const windows = process.platform === "win32";
+const metroFailures = [];
+let restartTimer;
 let stopping = false;
 let exitCode = 0;
 
@@ -77,7 +82,23 @@ function spawnChild(name, command, args, options = {}) {
   prefixStream(name, child.stdout, process.stdout);
   prefixStream(name, child.stderr, process.stderr);
 
+  if (windows && name === "metro") {
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-16384);
+    });
+    child.on("error", (error) => {
+      stderr += error.message;
+    });
+    child.once("close", (code, signal) => {
+      children.delete(name);
+      if (!stopping) recoverMetro(signal ?? code, stderr);
+    });
+    return child;
+  }
+
   child.on("error", (error) => {
+    children.delete(name);
     console.error(`[${name}] failed to start: ${error.message}`);
     exitCode = 1;
     stopAll("SIGTERM");
@@ -115,6 +136,7 @@ function stopAll(signal) {
   }
 
   stopping = true;
+  clearTimeout(restartTimer);
   for (const child of children.values()) {
     killChild(child, signal);
   }
@@ -136,18 +158,52 @@ function stopAll(signal) {
 
 registerDevRunnerShutdownSignals({ signalSource: process, stop: stopAll });
 
-spawnChild("metro", "npx", ["expo", "start", "--localhost", "--port", String(expoPort)], {
-  cwd: appDir,
-  detached: true,
-  env: {
-    ...process.env,
-    ...colorEnv,
-    BROWSER: "none",
-    APP_VARIANT: "development",
-    EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL: devBuildLabel,
-    PASEO_WEB_PLATFORM: "electron",
-  },
-});
+function startMetro() {
+  // Spawn Node directly on Windows so the tracked PID owns the listening socket.
+  const args = windows ? [require.resolve("expo/bin/cli", { paths: [appDir] })] : ["expo"];
+  spawnChild(
+    "metro",
+    windows ? process.execPath : "npx",
+    [...args, "start", "--localhost", "--port", String(expoPort)],
+    {
+      cwd: appDir,
+      detached: !windows,
+      env: {
+        ...process.env,
+        ...colorEnv,
+        BROWSER: "none",
+        APP_VARIANT: "development",
+        EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL: devBuildLabel,
+        PASEO_WEB_PLATFORM: "electron",
+      },
+    },
+  );
+}
+
+function recoverMetro(reason, stderr) {
+  const delay = metroRestartDelay(metroFailures, Date.now());
+  const message = delay === null ? "retry limit reached" : `retrying in ${delay}ms`;
+  const summary = `[metro] exited with ${reason}, ${message}`;
+  console.error(summary);
+  try {
+    const dir = path.join(rootDir, ".dev");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "metro-last-crash.log"),
+      `${new Date().toISOString()} ${summary}\n${stderr}`,
+    );
+  } catch (error) {
+    console.error("[metro] could not save crash log", error);
+  }
+  if (delay !== null) {
+    restartTimer = setTimeout(startMetro, delay);
+  } else if (!children.has("electron")) {
+    exitCode = 1;
+    stopAll("SIGTERM");
+  }
+}
+
+startMetro();
 
 try {
   await waitForMetro(expoDevUrl);

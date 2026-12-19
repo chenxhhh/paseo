@@ -2,11 +2,21 @@ import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import {
   createElectronSpawnOptions,
+  metroRestartDelay,
   registerDevRunnerShutdownSignals,
   resolveChildKillTarget,
 } from "./dev-runner-config.mjs";
 
 describe("desktop dev process ownership", () => {
+  test("backs off repeated Metro failures and resets after a stable run", () => {
+    const failures = [];
+    expect(metroRestartDelay(failures, 0)).toBe(1000);
+    expect(metroRestartDelay(failures, 2000)).toBe(2000);
+    expect(metroRestartDelay(failures, 5000)).toBe(4000);
+    expect(metroRestartDelay(failures, 10000)).toBeNull();
+    expect(metroRestartDelay(failures, 71000)).toBe(1000);
+  });
+
   test("makes the signal-handling runner the workspace terminal process", () => {
     const paseoConfig = JSON.parse(
       readFileSync(new URL("../../../paseo.json", import.meta.url), "utf8"),

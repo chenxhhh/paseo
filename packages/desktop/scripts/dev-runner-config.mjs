@@ -1,3 +1,11 @@
+// Stop retrying a broken build, but leave the running desktop and its agents alone.
+export function metroRestartDelay(failures, now) {
+  while (failures.length && now - failures[0] >= 60_000) failures.shift();
+  if (failures.length >= 3) return null;
+  failures.push(now);
+  return 1000 * 2 ** (failures.length - 1);
+}
+
 export function createElectronSpawnOptions({ env, colorEnv, expoDevUrl, devBuildLabel }) {
   return {
     // Electron must stay in the runner's process group. Paseo workspace scripts
