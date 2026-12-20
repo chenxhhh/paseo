@@ -4,6 +4,7 @@ import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
 import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import type { HostedProviderRegistration } from "../agent/plugin-provider.js";
 import {
   PluginIdSchema,
   type PluginLogEntry,
@@ -24,7 +25,12 @@ import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-sou
 import { readPluginManifest } from "./manifest.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
-import { PluginRuntime, type PluginWorktreeManagerRuntime } from "./runtime.js";
+import {
+  PluginRuntime,
+  type PluginRpcCaller,
+  type PluginWorktreeManagerRuntime,
+} from "./runtime.js";
+export type { PluginRpcCaller };
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
 import type {
@@ -49,6 +55,7 @@ interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
+  authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
@@ -60,7 +67,7 @@ interface PluginRuntimePort {
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
   restoreWorktree?: PluginWorktreeManagerRuntime["restoreWorktree"];
   catalog: PluginRuntime["catalog"];
-  invoke(pluginId: string, method: string, input: unknown): Promise<unknown>;
+  invokeWithPermissions: PluginRuntime["invokeWithPermissions"];
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
   clearLogs(pluginId: string): void;
@@ -74,6 +81,7 @@ interface PluginRuntimePort {
   connectProvider: PluginRuntime["connectProvider"];
   getProviderCatalogCacheKey?: PluginRuntime["getProviderCatalogCacheKey"];
   getProviderStatus?: PluginRuntime["getProviderStatus"];
+  callProviderInstance?: PluginRuntime["callProviderInstance"];
   inspectProviderInstallation?: PluginRuntime["inspectProviderInstallation"];
   checkProviderUpdates?: PluginRuntime["checkProviderUpdates"];
   updateProvider?: PluginRuntime["updateProvider"];
@@ -88,6 +96,9 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("../authentication/index.js").AuthenticationService
+  >[0];
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -123,7 +134,7 @@ export class PluginService {
   /** Restarts of required plugins in progress; pre-launch hooks wait so launches never skip a required plugin. */
   private readonly requiredRestarts = new Set<Promise<void>>();
   private readonly listeners = new Set<(pluginId: string) => void>();
-  private readonly providers = new Map<string, ProviderRegistration>();
+  private readonly providers = new Map<string, HostedProviderRegistration>();
   private readonly usageSources: UsageSourceRegistry;
   private readonly usageSourceIdsByPlugin = new Map<string, string[]>();
   private readonly tunnelManager: TunnelManager | null;
@@ -161,6 +172,7 @@ export class PluginService {
     this.runtime =
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
+        authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
@@ -196,13 +208,14 @@ export class PluginService {
     return this.runtime.hasHook?.(name) ?? false;
   }
 
-  readonly emit: PluginLifecycle["emit"] = (name, event) => {
-    this.runtime.emit?.(name, event);
+  readonly emit: PluginLifecycle["emit"] = (name, event, context) => {
+    this.runtime.emit?.(name, event, context);
   };
 
-  readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+  readonly openSession: PluginSessionsRuntime["openSession"] = async (request, caller) => {
     await this.waitForRequiredPluginsReady();
-    if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
+    if (this.runtime.sessionAttachments)
+      return this.runtime.sessionAttachments.open(request, caller);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
 
@@ -241,18 +254,18 @@ export class PluginService {
     return this.runtime.callTool(pluginId, pluginInstanceId, agent, name, input, signal);
   };
 
-  readonly wait: PluginLifecycle["wait"] = async (name, payload) => {
-    await this.runtime.wait?.(name, payload);
+  readonly wait: PluginLifecycle["wait"] = async (name, payload, context) => {
+    await this.runtime.wait?.(name, payload, context);
   };
 
   async drainEvents(): Promise<void> {
     await this.runtime.drainEvents?.();
   }
 
-  readonly before: PluginLifecycle["before"] = async (name, request) => {
+  readonly before: PluginLifecycle["before"] = async (name, request, context) => {
     await this.waitForRequiredPluginsReady();
     if (this.runtime.before) {
-      return this.runtime.before(name, request);
+      return this.runtime.before(name, request, context);
     }
     return request;
   };
@@ -290,6 +303,15 @@ export class PluginService {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
 
+  /** Forgets cached usage for sources tied to these providers; others keep their last reports. */
+  invalidateUsageForProviders(providers: readonly string[]): void {
+    this.usageSources.invalidateProviders(providers);
+  }
+
+  get authentication(): PluginRuntime["authentication"] | undefined {
+    return this.runtime.authentication;
+  }
+
   subscribeSettings(listener: (pluginId: string, settingsId: string) => void): () => void {
     this.settingsListeners.add(listener);
     return () => this.settingsListeners.delete(listener);
@@ -304,7 +326,7 @@ export class PluginService {
     this.runtime.bindPaseoSessionHost(sessionHost);
   }
 
-  getProviderRegistrations(): readonly ProviderRegistration[] {
+  getProviderRegistrations(): readonly HostedProviderRegistration[] {
     return [...this.providers.values()].sort((left, right) => left.id.localeCompare(right.id));
   }
 
@@ -799,12 +821,22 @@ export class PluginService {
     });
   }
 
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
-    return this.runtime.invoke(pluginId, method, input);
+  invokePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller,
+  ): ReturnType<PluginRuntime["invokeWithPermissions"]> {
+    return this.runtime.invokeWithPermissions(pluginId, method, input, caller);
   }
 
-  subscribePluginRpc(pluginId: string, method: string, input: unknown): PluginRuntimeSubscription {
-    return this.runtime.startSubscription(pluginId, method, input);
+  subscribePluginRpc(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller,
+  ): PluginRuntimeSubscription {
+    return this.runtime.startSubscription(pluginId, method, input, caller);
   }
 
   async stopAllPlugins(): Promise<void> {
@@ -1088,38 +1120,8 @@ export class PluginService {
       }
     }
     const registrations = await Promise.all(
-      metadata.map(
-        async (provider): Promise<ProviderRegistration> => ({
-          id: provider.id,
-          label: provider.label,
-          description: provider.description,
-          docsUrl: provider.docsUrl,
-          command: provider.command,
-          launchWrap: provider.launchWrap,
-          requiresConfiguration: provider.requiresConfiguration,
-          catalogRefresh: provider.catalogRefresh,
-          status: provider.hasStatus
-            ? (request) => {
-                if (!this.runtime.getProviderStatus)
-                  throw new Error("Plugin runtime cannot resolve provider status");
-                return this.runtime.getProviderStatus(pluginId, provider.id, request);
-              }
-            : undefined,
-          getCatalogCacheKey: provider.hasCatalogCacheKey
-            ? (options) => {
-                if (!this.runtime.getProviderCatalogCacheKey)
-                  throw new Error("Plugin runtime cannot resolve catalogue keys");
-                return this.runtime.getProviderCatalogCacheKey(pluginId, provider.id, options);
-              }
-            : undefined,
-          installation: provider.installation
-            ? this.providerInstallation(pluginId, provider.id, provider.installation)
-            : undefined,
-          icon: provider.iconPath
-            ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)
-            : undefined,
-          connect: (request) => this.runtime.connectProvider(pluginId, provider.id, request),
-        }),
+      metadata.map((provider) =>
+        this.workerProviderRegistration(pluginId, pluginDirectory, provider),
       ),
     );
     const ids = registrations.map((provider) => provider.id);
@@ -1132,6 +1134,57 @@ export class PluginService {
       this.providerIdsByPlugin.set(pluginId, ids);
       this.notifyProviderRegistrations();
     }
+  }
+
+  private async workerProviderRegistration(
+    pluginId: string,
+    pluginDirectory: string,
+    provider: PluginProviderMetadata,
+  ): Promise<HostedProviderRegistration> {
+    const registration: Omit<ProviderRegistration, "command" | "instance"> = {
+      id: provider.id,
+      label: provider.label,
+      description: provider.description,
+      docsUrl: provider.docsUrl,
+      launchWrap: provider.launchWrap,
+      requiresConfiguration: provider.requiresConfiguration,
+      catalogRefresh: provider.catalogRefresh,
+      authentication: provider.authentication,
+      status: provider.hasStatus
+        ? (request) => {
+            if (!this.runtime.getProviderStatus)
+              throw new Error("Plugin runtime cannot resolve provider status");
+            return this.runtime.getProviderStatus(pluginId, provider.id, request);
+          }
+        : undefined,
+      getCatalogCacheKey: provider.hasCatalogCacheKey
+        ? (options) => {
+            if (!this.runtime.getProviderCatalogCacheKey)
+              throw new Error("Plugin runtime cannot resolve catalogue keys");
+            return this.runtime.getProviderCatalogCacheKey(pluginId, provider.id, options);
+          }
+        : undefined,
+      installation: provider.installation
+        ? this.providerInstallation(pluginId, provider.id, provider.installation)
+        : undefined,
+      icon: provider.iconPath
+        ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)
+        : undefined,
+      connect: (request) => this.runtime.connectProvider(pluginId, provider.id, request),
+    };
+    if (!provider.instance) return { ...registration, command: provider.command };
+    return {
+      ...registration,
+      command: provider.command,
+      workerInstance: {
+        metadata: provider.instance,
+        call: (request) => {
+          if (!this.runtime.callProviderInstance)
+            throw new Error("Plugin runtime cannot run provider instance hooks");
+          return this.runtime.callProviderInstance(pluginId, provider.id, request);
+        },
+      },
+    };
   }
 
   private providerInstallation(

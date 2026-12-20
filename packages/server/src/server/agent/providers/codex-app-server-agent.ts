@@ -51,6 +51,7 @@ import {
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
   type ProviderCatalog,
+  type ProviderInstanceIdentity,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
   type ConversationRewindCut,
@@ -192,6 +193,7 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
 }
 
 const TURN_START_TIMEOUT_MS = 90 * 1000;
+const TURN_IDENTIFICATION_WAIT_MS = 2_000;
 // `turn/interrupt` ends a turn but leaves the shell commands it started running.
 // Each terminate is bounded by the first constant. A turn start waits for the
 // interrupted turn's commands to end before starting the next turn.
@@ -374,11 +376,7 @@ interface CodexAppServerAgentDeps {
   /** Where update checks learn the newest release; defaults to Codex's own release sources. */
   lookupLatestRelease?: LatestReleaseLookup;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  customProvider?: {
-    id: string;
-    label: string;
-    extends: string;
-  };
+  providerInstance?: ProviderInstanceIdentity;
   customCodexConfig?: CodexCustomProviderConfig | null;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
@@ -3925,9 +3923,9 @@ interface CodexCustomProviderConfig {
 
 function buildCodexCustomProviderConfig(
   runtimeSettings: ProviderRuntimeSettings | undefined,
-  customProvider: CodexAppServerAgentDeps["customProvider"],
+  providerInstance: CodexAppServerAgentDeps["providerInstance"],
 ): CodexCustomProviderConfig | null {
-  if (customProvider?.extends !== CODEX_PROVIDER) {
+  if (providerInstance?.extends !== CODEX_PROVIDER) {
     return null;
   }
   const baseUrl = runtimeSettings?.env?.OPENAI_BASE_URL;
@@ -3939,7 +3937,7 @@ function buildCodexCustomProviderConfig(
     return null;
   }
   const providerConfig: Record<string, unknown> = {
-    name: customProvider.label,
+    name: providerInstance.label,
     base_url: normalizedBaseUrl,
     wire_api: "responses",
   };
@@ -3950,14 +3948,14 @@ function buildCodexCustomProviderConfig(
   // Namespace Paseo ids so they cannot override Codex's built-ins. A colon is
   // forbidden in Paseo ids, keeping these keys distinct from every legacy id
   // when both generations are listed together.
-  const providerKey = `paseo:${customProvider.id}`;
+  const providerKey = `paseo:${providerInstance.id}`;
   return {
     model_provider: providerKey,
     model_providers: {
       [providerKey]: providerConfig,
       // Codex resolves existing threads using the provider key saved on the thread.
-      ...(!CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(customProvider.id)
-        ? { [customProvider.id]: providerConfig }
+      ...(!CODEX_BUILTIN_MODEL_PROVIDER_IDS.has(providerInstance.id)
+        ? { [providerInstance.id]: providerConfig }
         : {}),
     },
   };
@@ -5244,6 +5242,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
+      const previousAutonomousTurnId =
+        this.activeForegroundTurnId === null ? this.currentTurnId : null;
       this.activeForegroundTurnId = turnId;
       this.pendingSubmissions = options?.clientMessageId
         ? [{ clientMessageId: options.clientMessageId, text: null }]
@@ -5281,7 +5281,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         turnStart.params,
         TURN_START_TIMEOUT_MS,
       );
-      this.recordAcceptedTurnResponse(turnId, turnStartResponse);
+      this.recordAcceptedTurnResponse(turnId, turnStartResponse, previousAutonomousTurnId);
       return { turnId };
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5301,14 +5301,24 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private recordAcceptedTurnResponse(foregroundTurnId: string, response: unknown): void {
+  private recordAcceptedTurnResponse(
+    foregroundTurnId: string,
+    response: unknown,
+    previousAutonomousTurnId: string | null,
+  ): void {
     const responseTurnId = nonEmptyString(toObjectRecord(toObjectRecord(response)?.turn)?.id);
     if (
       responseTurnId &&
       this.activeForegroundTurnId === foregroundTurnId &&
       this.currentTurnId === null
     ) {
-      this.acceptedTurnId = responseTurnId;
+      // A turn/start that appends to a running autonomous turn does not emit
+      // another turn/started. The reply confirms the native turn we already observed.
+      if (responseTurnId === previousAutonomousTurnId) {
+        this.confirmNativeTurn(responseTurnId);
+      } else {
+        this.acceptedTurnId = responseTurnId;
+      }
     }
   }
 
@@ -5352,12 +5362,27 @@ export class CodexAppServerAgentSession implements AgentSession {
       return null;
     }
     const pendingIdentification = this.pendingForegroundTurnIdentification;
-    // The start acknowledgement precedes the notification that identifies the native
-    // turn. Keep this steer attached to the accepted foreground turn while it arrives.
+    // Prefer the native notification when present, but do not hold the foreground
+    // mutation lane indefinitely if Codex omits it.
     if (!nativeTurnId && pendingIdentification?.foregroundTurnId === foregroundTurnId) {
-      nativeTurnId = await pendingIdentification.promise;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        nativeTurnId = await Promise.race([
+          pendingIdentification.promise,
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), TURN_IDENTIFICATION_WAIT_MS);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    return nativeTurnId ? { client, threadId, nativeTurnId, foregroundTurnId } : null;
+    // turn/steer independently requires this exact provider turn ID. If the
+    // notification never arrived, the scoped turn/start response can identify it.
+    nativeTurnId ??= this.acceptedTurnId;
+    if (!nativeTurnId) return null;
+    const admission = { client, threadId, nativeTurnId, foregroundTurnId };
+    return this.matchesSteerAdmission(admission) ? admission : null;
   }
 
   private async submitTurnSteer(
@@ -5428,7 +5453,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     return (
       this.client === admission.client &&
       this.currentThreadId === admission.threadId &&
-      this.currentTurnId === admission.nativeTurnId &&
+      (this.currentTurnId ?? this.acceptedTurnId) === admission.nativeTurnId &&
       this.activeForegroundTurnId === admission.foregroundTurnId
     );
   }
@@ -7617,27 +7642,33 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private handleTurnStartedNotification(
-    parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
-  ): void {
-    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
-    if (subAgentCallId) {
-      this.emitSubAgentActivityUpdate(subAgentCallId, "running", { reopen: true });
-      return;
-    }
-    this.markCurrentThreadSaved(parsed.threadId);
+  private confirmNativeTurn(turnId: string): void {
     this.acceptedTurnId = null;
-    this.currentTurnId = parsed.turnId;
-    if (this.resolveForegroundSettlement !== null) {
-      this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
-    }
+    this.currentTurnId = turnId;
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     if (
       pendingIdentification &&
       pendingIdentification.foregroundTurnId === this.activeForegroundTurnId
     ) {
-      pendingIdentification.resolve(parsed.turnId);
+      pendingIdentification.resolve(turnId);
       this.pendingForegroundTurnIdentification = null;
+    }
+  }
+
+  private handleTurnStartedNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
+  ): void {
+    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (subAgentCallId) {
+      this.emitSubAgentActivityUpdate(subAgentCallId, "running", {
+        reopen: true,
+      });
+      return;
+    }
+    this.markCurrentThreadSaved(parsed.threadId);
+    this.confirmNativeTurn(parsed.turnId);
+    if (this.resolveForegroundSettlement !== null) {
+      this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
     this.resetTurnTrackingState();
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
@@ -9063,6 +9094,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       command: launch.command,
       args: [...launch.args, "--version"],
       env: this.runtimeSettings?.env,
+      unsetEnv: this.runtimeSettings?.unsetEnv,
       signal,
     });
   }
@@ -9103,7 +9135,7 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   private customProviderConfig(): CodexCustomProviderConfig | null {
-    return buildCodexCustomProviderConfig(this.runtimeSettings, this.deps.customProvider);
+    return buildCodexCustomProviderConfig(this.runtimeSettings, this.deps.providerInstance);
   }
 
   private resolveGoalsEnabled(): Promise<boolean> {
