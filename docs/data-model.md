@@ -241,8 +241,12 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 ### Access
 
 The `access` module stores who may connect. `access_policy` holds the one policy row (open or
-protected, and whether relay connections require authentication). `accounts` holds the owner and
-invited accounts with their permissions and avatar revision. `device_credentials` holds each
+protected, and whether relay connections require authentication). The relay requirement is a
+one-way latch, and a daemon password makes the effective policy protected whatever the row says.
+`accounts` holds the owner and
+invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
+Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
+`device_credentials` holds each
 account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
 each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
 the row. Avatar images live in `accounts/avatars/` because the database stores only their
@@ -403,7 +407,7 @@ When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectInt
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
 session rather than an already-running one.
 
-`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
+`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/configuration.md](../public-docs/configuration.md#model-selection).
 
 ### Git process limits
 

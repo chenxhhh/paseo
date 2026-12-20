@@ -13,6 +13,7 @@ import type {
   DaemonPermission,
   KnownHelloRejectedReason,
   WSHelloMessage,
+  AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
@@ -106,14 +107,26 @@ interface AccountRevocation {
   revoked: boolean;
 }
 
+/** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
+export type AccessTransport = "local_ipc" | "direct" | "relay";
+
 export interface AccessCallerContext {
   accountId?: string;
   permissions: readonly DaemonPermission[];
   provenDevice?: ProvenDeviceIdentity;
-  /** The caller reached the daemon over its owner-only local socket. */
-  isLocalIpc?: boolean;
+  /** Absent means a plain TCP client. The daemon always sets it for a live session. */
+  transport?: AccessTransport;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
+}
+
+/** Who is making a change, for code that records one rather than checking permission to. */
+export type AccessCallerIdentity = Omit<AccessCallerContext, "permissions">;
+
+export interface AccessPolicyChange {
+  previousPolicy: AccessPolicy;
+  policy: AccessPolicy;
+  enrolledCredential: AccessCredentialSummary | null;
 }
 
 export type AccessChangeEvent =
@@ -155,7 +168,8 @@ export class AccessService {
   private readonly randomBytes: (size: number) => Buffer;
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
-  // Read on every HTTP request, so it lives in memory; `setPolicy` is the only writer.
+  // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
+  // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
   private policy: AccessPolicy;
 
   constructor(options: AccessServiceOptions) {
@@ -168,6 +182,7 @@ export class AccessService {
     this.passwordStore = options.passwordStore;
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
+    this.recordPasswordLogin();
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -189,12 +204,16 @@ export class AccessService {
     }
   }
 
+  /** A daemon password is an owner login under access control, so having one turns it on. */
   getPolicy(): AccessPolicy {
+    if (this.passwordStore?.getPasswordHash()) {
+      return { ...this.policy, mode: "protected", relayRequiresAuth: true };
+    }
     return this.policy;
   }
 
   isProtected(): boolean {
-    return this.policy.mode === "protected";
+    return this.getPolicy().mode === "protected";
   }
 
   /** The credential kinds a client may retry with after a hello rejection. */
@@ -298,6 +317,23 @@ export class AccessService {
       return { ok: false, reason: "incorrect_password", message: "Incorrect password" };
     }
     return { ok: true };
+  }
+
+  /**
+   * Whether a `hello` is authenticated on its own proof although the upgrade already admitted its
+   * socket. A bearer header is read before the `hello`, for clients that send the password only
+   * there. A `hello` with the password and a device key is admitted on those instead, so the device
+   * is enrolled and its session stands on that credential.
+   */
+  helloSupersedesUpgrade(
+    upgrade: { authMethod?: AccessAuthMethod },
+    hello: WSHelloMessage,
+  ): boolean {
+    return (
+      upgrade.authMethod === "header_bearer" &&
+      hello.auth?.kind === "password" &&
+      hello.device !== undefined
+    );
   }
 
   async admitWsUpgrade(input: {
@@ -410,7 +446,7 @@ export class AccessService {
     transport?: "direct" | "relay";
     provenDevice?: ProvenDeviceIdentity;
   }): Promise<AccessHelloResolution> {
-    const policy = this.policy;
+    const policy = this.getPolicy();
     const transport = input.transport ?? "direct";
     const authRequired =
       policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
@@ -612,10 +648,10 @@ export class AccessService {
       throw new AccessError("account_revoked", "Account is revoked or unavailable");
     }
     return {
-      policy: this.policy,
+      policy: this.getPolicy(),
       currentAccount: {
         id: account.id,
-        kind: account.kind,
+        service: account.service,
         label: account.label,
         avatarRevision: account.avatarRevision,
         permissions: account.permissions,
@@ -626,23 +662,48 @@ export class AccessService {
   setPolicy(
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
-  ): {
-    previousPolicy: AccessPolicy;
-    policy: AccessPolicy;
-    enrolledCredential: AccessCredentialSummary | null;
-  } {
+  ): AccessPolicyChange {
     this.requireManagePermission(caller);
-    if (input.mode === "protected") {
-      this.requireWayBackIn(caller);
-    }
+    this.requireAllowedChange(input);
+    this.requireWayBackIn(caller, input);
     if (this.relaxesPolicy(input)) {
       this.requireOwnerGradeAuthority(caller);
     }
+    const change = this.applyPolicy(caller, input);
+    this.emit({
+      kind: "policy_changed",
+      ...change,
+      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
+    });
+    return change;
+  }
+
+  /**
+   * Call after a daemon password is set. Writes down that access control is on, so removing the
+   * password later leaves it on, and enrolls the caller's device in the same write.
+   *
+   * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
+   * null when there was nothing to record. Announces no policy change: setting a password drops
+   * sessions itself, and that one pass covers what the change would.
+   */
+  recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
+    const password = this.passwordStore?.getStatus();
+    if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
+      return null;
+    }
+    return this.applyPolicy(caller, { mode: "protected" });
+  }
+
+  private applyPolicy(
+    caller: AccessCallerIdentity | undefined,
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+  ): AccessPolicyChange {
+    const previousPolicy = this.getPolicy();
     const result = this.store.setPolicy({
       mode: input.mode,
       relayRequiresAuth: input.relayRequiresAuth,
       enrollCallerDevice:
-        caller.provenDevice && caller.accountId
+        caller?.provenDevice && caller.accountId && this.enrollsCallerDevice(input)
           ? {
               accountId: caller.accountId,
               alg: caller.provenDevice.alg,
@@ -653,58 +714,47 @@ export class AccessService {
           : undefined,
     });
     this.policy = result.policy;
-    if (result.enrolledCredential) {
+    const change: AccessPolicyChange = {
+      previousPolicy,
+      policy: this.getPolicy(),
+      enrolledCredential: result.enrolledCredential,
+    };
+    if (change.enrolledCredential) {
       this.emit({ kind: "accounts_changed" });
     }
-    this.emit({
-      kind: "policy_changed",
-      previousPolicy: result.previousPolicy,
-      policy: result.policy,
-      enrolledCredential: result.enrolledCredential,
-      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
-    });
-    return result;
+    return change;
   }
 
   listAccounts(caller: AccessCallerContext): {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const includeSensitive = caller.permissions.includes("access.manage");
-    return this.store.listAccounts({ includeSensitive });
+    const includeSensitive = this.managesAccess(caller);
+    return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
   updateAccount(
     caller: AccessCallerContext,
-    input: {
-      accountId?: string;
-      label?: string;
-      permissions?: readonly DaemonPermission[];
-    },
+    { accountId, ...patch }: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
   ): { account: AccessAccountEntry; permissionsChanged: boolean } {
-    const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
-    if (input.permissions !== undefined) {
-      if (!caller.permissions.includes("access.manage")) {
-        throw new AccessError(
-          "permission_denied",
-          "Updating account permissions requires access.manage permission",
-        );
-      }
-      this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    const targetAccountId = this.authorizeAccountEdit(caller, accountId);
+    // Permissions and metadata both decide how an account is treated (plugins read metadata), so
+    // changing either takes access.manage, even on your own account.
+    if (patch.permissions !== undefined || patch.metadata !== undefined) {
+      this.requireManagePermission(caller);
+    }
+    if (patch.permissions !== undefined) {
+      this.enforcePermissionCeiling(caller.permissions, patch.permissions);
     }
 
-    const result = this.store.updateAccount({
-      targetAccountId,
-      label: input.label,
-      permissions: input.permissions,
-    });
-    const account = caller.permissions.includes("access.manage")
+    const result = this.store.updateAccount(targetAccountId, patch);
+    const account = this.managesAccess(caller)
       ? result.account
-      : toPublicAccountEntry(result.account);
+      : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
-      labelChanged: input.label !== undefined,
+      labelChanged: patch.label !== undefined,
       permissionsChanged: result.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
@@ -793,10 +843,15 @@ export class AccessService {
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    this.requireManagePermission(caller);
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (credentialAccountId !== null) {
-      this.requireOwnerToTouchOwner(caller, credentialAccountId);
+    if (this.managesAccess(caller)) {
+      if (credentialAccountId !== null) {
+        this.requireOwnerToTouchOwner(caller, credentialAccountId);
+      }
+    } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
+      // A device may revoke only its own account's credentials. A foreign or unknown id gets the
+      // same answer, so a caller cannot probe which credential ids exist.
+      throw new AccessError("permission_denied", "You can only revoke your own devices");
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
@@ -877,7 +932,9 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId);
+    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+      this.requireOwnerToTouchOwner(caller, accountId);
+    });
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
     }
@@ -907,12 +964,25 @@ export class AccessService {
     }
   }
 
-  // Open mode, and relay clients without authentication, admit unauthenticated clients as owner.
-  private relaxesPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
-    return (
-      (input.mode === "open" && this.policy.mode === "protected") ||
-      (input.relayRequiresAuth === false && this.policy.relayRequiresAuth)
-    );
+  // Changes that would contradict a password, or undo the one-way relay latch.
+  private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
+    const password = this.passwordStore?.getStatus();
+    if (input.mode === "open" && password?.configured) {
+      throw new AccessError(
+        "invalid_input",
+        password.managedByEnv
+          ? "Access control cannot be disabled while PASEO_PASSWORD is set"
+          : "Remove the daemon password before disabling access control",
+      );
+    }
+    if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
+      throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
+    }
+  }
+
+  // Open mode admits unauthenticated clients as owner.
+  private relaxesPolicy(input: { mode?: AccessMode }): boolean {
+    return input.mode === "open" && this.getPolicy().mode === "protected";
   }
 
   // A manager can only hand out what they hold, so they cannot hand out the owner's authority
@@ -927,23 +997,45 @@ export class AccessService {
     );
   }
 
-  // A remote caller that turns protection on is evicted on its next reconnect unless it can
-  // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
-  private requireWayBackIn(caller: AccessCallerContext): void {
-    if (this.policy.mode === "protected") {
+  // A remote caller that turns authentication on is evicted on its next reconnect unless the
+  // change enrolls its device key. Relay-only authentication evicts only relay callers. With a
+  // daemon password set, authentication is already on.
+  private requireWayBackIn(
+    caller: AccessCallerContext,
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+  ): void {
+    if (this.getPolicy().mode === "protected" || caller.transport === "local_ipc") {
       return;
     }
-    if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
+    const turnsOnProtected = input.mode === "protected";
+    const evictsCaller =
+      turnsOnProtected || (this.turnsOnRelayAuthentication(input) && caller.transport === "relay");
+    if (!evictsCaller || caller.provenDevice) {
       return;
     }
     throw new AccessError(
       "permission_denied",
-      "Enabling protected mode from a remote connection requires a proven device key or a daemon password",
+      "Turning on authentication from a remote connection requires a proven device key",
     );
   }
 
+  private turnsOnRelayAuthentication(input: { relayRequiresAuth?: boolean }): boolean {
+    return input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
+  }
+
+  // The caller's device is enrolled in the same write that makes the daemon ask for one.
+  private enrollsCallerDevice(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    return (
+      (input.mode ?? this.policy.mode) === "protected" || this.turnsOnRelayAuthentication(input)
+    );
+  }
+
+  private managesAccess(caller: AccessCallerContext): boolean {
+    return caller.permissions.includes("access.manage");
+  }
+
   private requireManagePermission(caller: AccessCallerContext): void {
-    if (!caller.permissions.includes("access.manage")) {
+    if (!this.managesAccess(caller)) {
       throw new AccessError("permission_denied", "Operation requires access.manage permission");
     }
   }
